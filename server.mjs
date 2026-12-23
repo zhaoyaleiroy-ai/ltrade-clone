@@ -33,6 +33,30 @@ const SAMPLE_FILES = {
   '/api/lead-activity': 'lead-activity.json',
 };
 
+// DC forward 频道数据源：服务器上由 dc_forward_sync.py 定时产出到 shared 目录；
+// 本地/离线场景回退到随仓库提交的样本 data/dc/leads.json。
+const DC_LIVE_FILE = process.env.DC_DATA_FILE || '/opt/ltrade-clone/shared/dc-leads.json';
+const DC_SAMPLE_FILE = path.join(ROOT, 'data', 'dc', 'leads.json');
+let dcCache = { file: '', mtimeMs: 0, data: null, source: '' };
+
+async function loadDcDataset() {
+  const candidates = [DC_LIVE_FILE, DC_SAMPLE_FILE];
+  for (const file of candidates) {
+    try {
+      const st = await fs.stat(file);
+      if (dcCache.file === file && dcCache.mtimeMs === st.mtimeMs && dcCache.data) return dcCache;
+      const raw = await fs.readFile(file, 'utf8');
+      const data = JSON.parse(raw);
+      dcCache = {
+        file, mtimeMs: st.mtimeMs, data,
+        source: file === DC_SAMPLE_FILE ? 'dc-sample' : 'dc-live',
+      };
+      return dcCache;
+    } catch { /* 尝试下一个候选文件 */ }
+  }
+  return null;
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -122,6 +146,132 @@ async function getPublicData(reqUrl) {
   return await task;
 }
 
+async function handleDc(reqUrl, res, method) {
+  const sendJson = (status, obj, source = '') => {
+    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+    if (source) headers['X-Data-Source'] = source;
+    res.writeHead(status, headers);
+    res.end(method === 'HEAD' ? undefined : JSON.stringify(obj));
+  };
+  const dc = await loadDcDataset();
+  if (!dc) {
+    sendJson(503, { error: 'dc dataset unavailable' });
+    return;
+  }
+  const { data, source } = dc;
+  const p = reqUrl.pathname;
+  if (p === '/api/dc/meta') {
+    sendJson(200, {
+      generatedAt: data.generatedAt,
+      generatedAtIso: data.generatedAtIso,
+      windowDays: data.windowDays,
+      source: data.source,
+      channelsTotal: data.channelsTotal,
+      activeChannels: data.activeChannels,
+      leads: (data.leads || []).length,
+      signals: (data.signals || []).length,
+    }, source);
+    return;
+  }
+  if (p === '/api/dc/snapshot') {
+    const signals = data.signals || [];
+    const byLead = new Map();
+    for (const s of signals) {
+      const k = String(s.leadId);
+      if (!byLead.has(k)) byLead.set(k, []);
+      const arr = byLead.get(k);
+      if (arr.length < 60) arr.push(s);
+    }
+    sendJson(200, {
+      me: { role: 'guest' },
+      generatedAt: data.generatedAt,
+      windowDays: data.windowDays,
+      leads: (data.leads || []).map((l) => ({
+        ...l,
+        up: l.up || data.generatedAt,
+        holdings: data.holdings?.[l.id] || [],
+        recent: byLead.get(String(l.id)) || [],
+        recentRealized: data.recentRealized?.[l.id] || [],
+      })),
+    }, source);
+    return;
+  }
+  if (p === '/api/dc/signals') {
+    sendJson(200, {
+      generatedAt: data.generatedAt,
+      signals: data.signals || [],
+      total: (data.signals || []).length,
+    }, source);
+    return;
+  }
+  const dcLeadApis = new Set([
+    '/api/dc/lead-performance', '/api/dc/lead-trades', '/api/dc/lead-activity',
+  ]);
+  if (!dcLeadApis.has(p)) {
+    sendJson(404, { error: 'endpoint not allowed' });
+    return;
+  }
+  const leadId = reqUrl.searchParams.get('lead') || '';
+  if (!/^\d{1,25}$/.test(leadId)) {
+    sendJson(400, { error: 'invalid lead' });
+    return;
+  }
+  let days = null;
+  if (reqUrl.searchParams.has('days')) {
+    days = Number(reqUrl.searchParams.get('days'));
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
+      sendJson(400, { error: 'invalid days' });
+      return;
+    }
+  }
+  const lead = (data.leads || []).find((l) => String(l.id) === leadId);
+  if (!lead) {
+    sendJson(404, { error: 'lead not found' });
+    return;
+  }
+  // 按 days 裁剪时间序列（数据集本身已按同步窗口聚合；未传 days 时返回全部）
+  const cutoff = days ? Number(data.generatedAt) - days * 86400000 : -Infinity;
+  const clipPoints = (pts) => {
+    const arr = Array.isArray(pts) ? pts : [];
+    if (!days) return arr;
+    const kept = arr.filter((p) => Number(p?.[0]) >= cutoff);
+    if (kept.length >= 2) return kept;
+    const before = arr.filter((p) => Number(p?.[0]) < cutoff);
+    return before.length ? [before[before.length - 1], ...kept].slice(-Math.max(2, kept.length + 1)) : kept;
+  };
+  if (p === '/api/dc/lead-performance') {
+    sendJson(200, {
+      data: {
+        roi: lead.roi,
+        pnl: lead.pnl,
+        winRate: lead.winRate,
+        drawdown: lead.drawdown,
+        points: clipPoints(data.points?.[leadId]),
+      },
+    }, source);
+    return;
+  }
+  if (p === '/api/dc/lead-trades') {
+    const rows = (data.trades?.[leadId] || []).filter((r) => !days || Number(r.time) >= cutoff);
+    const rounds = (data.rounds?.[leadId] || []).filter((r) => !days || Number(r.time) >= cutoff);
+    sendJson(200, { ready: true, rows, rounds, more: false }, source);
+    return;
+  }
+  const points = clipPoints(data.points?.[leadId]);
+  const act = data.activity?.[leadId] || {};
+  sendJson(200, {
+    start: points.length ? points[0][0] : data.generatedAt,
+    end: points.length ? points[points.length - 1][0] : data.generatedAt,
+    core: act.core || {},
+    drawdown: lead.drawdown,
+    points,
+    drawdowns: [],
+    actions: act.actions || {},
+    updatedAt: data.generatedAt,
+    curve: { points },
+  }, source);
+}
+
 async function serveStatic(reqUrl, res) {
   let rel = decodeURIComponent(reqUrl.pathname);
   if (rel === '/' || rel === '') rel = '/index.html';
@@ -152,6 +302,15 @@ const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, `http://${HOST}:${PORT}`);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { Allow: 'GET, HEAD' }).end('Method Not Allowed');
+    return;
+  }
+  if (reqUrl.pathname.startsWith('/api/dc/')) {
+    try {
+      await handleDc(reqUrl, res, req.method);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify({ error: 'dc data error', detail: String(err.message || err) }));
+    }
     return;
   }
   if (reqUrl.pathname.startsWith('/api/')) {

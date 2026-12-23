@@ -17,7 +17,10 @@ function startServer() {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['server.mjs'], {
       cwd: ROOT,
-      env: { ...process.env, PORT: '0', HOST: '127.0.0.1', LTRADE_OFFLINE: '1' },
+      env: {
+        ...process.env, PORT: '0', HOST: '127.0.0.1', LTRADE_OFFLINE: '1',
+        DC_DATA_FILE: path.join(ROOT, 'data', 'dc', '__missing_for_test__.json'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -134,4 +137,77 @@ test('HEAD 请求返回空体', async () => {
   assert.equal(res.status, 200);
   const text = await res.text();
   assert.equal(text, '');
+});
+
+test('DC 频道数据源接口：meta / snapshot / signals 结构与内容', async () => {
+  const metaRes = await fetch(`${base}/api/dc/meta`);
+  assert.equal(metaRes.status, 200);
+  const meta = await metaRes.json();
+  assert.equal(meta.source, 'dc-forwarder');
+  assert.ok(meta.channelsTotal >= 19, `channelsTotal=${meta.channelsTotal}`);
+  assert.ok(meta.signals > 0);
+
+  const snapRes = await fetch(`${base}/api/dc/snapshot`);
+  assert.equal(snapRes.status, 200);
+  assert.match(snapRes.headers.get('x-data-source'), /^dc-(sample|live)$/);
+  const snap = await snapRes.json();
+  assert.equal(snap.leads.length, meta.leads);
+  const lead = snap.leads[0];
+  assert.match(String(lead.id), /^\d+$/);
+  assert.ok(lead.name && Number.isFinite(lead.balance) && Number.isFinite(lead.roi));
+  assert.ok(Array.isArray(lead.holdings));
+  assert.ok(Array.isArray(lead.recent));
+
+  const sigRes = await fetch(`${base}/api/dc/signals`);
+  assert.equal(sigRes.status, 200);
+  const sigs = await sigRes.json();
+  assert.ok(sigs.signals.length > 0);
+  assert.ok(sigs.signals[0].leadId && sigs.signals[0].actionLabel && sigs.signals[0].time);
+});
+
+test('DC 频道数据源接口：单频道绩效 / 成交 / 活动', async () => {
+  const snap = await (await fetch(`${base}/api/dc/snapshot`)).json();
+  const leadId = String(snap.leads[0].id);
+  const perf = await fetch(`${base}/api/dc/lead-performance?lead=${leadId}`);
+  assert.equal(perf.status, 200);
+  const perfData = (await perf.json()).data;
+  assert.ok(Number.isFinite(perfData.roi) && Number.isFinite(perfData.drawdown));
+  assert.ok(Array.isArray(perfData.points) && perfData.points.length >= 2);
+
+  const tradesRes = await fetch(`${base}/api/dc/lead-trades?lead=${leadId}&days=30`);
+  assert.equal(tradesRes.status, 200);
+  const trades = await tradesRes.json();
+  assert.equal(trades.ready, true);
+  assert.ok(Array.isArray(trades.rows) && Array.isArray(trades.rounds));
+
+  // days 参数参与过滤：1 天窗口的记录数不超过 365 天，且时间都在窗口内
+  const meta = await (await fetch(`${base}/api/dc/meta`)).json();
+  const day1 = await (await fetch(`${base}/api/dc/lead-trades?lead=${leadId}&days=1`)).json();
+  const year1 = await (await fetch(`${base}/api/dc/lead-trades?lead=${leadId}&days=365`)).json();
+  assert.ok(day1.rows.length <= year1.rows.length);
+  const cutoff = meta.generatedAt - 86400000;
+  assert.ok(day1.rows.every((r) => Number(r.time) >= cutoff));
+  const day1Perf = await (await fetch(`${base}/api/dc/lead-performance?lead=${leadId}&days=1`)).json();
+  assert.ok(day1Perf.data.points.length >= 2);
+  assert.ok(Number(day1Perf.data.points[day1Perf.data.points.length - 1][0]) >= cutoff);
+
+  const actRes = await fetch(`${base}/api/dc/lead-activity?lead=${leadId}`);
+  assert.equal(actRes.status, 200);
+  const act = await actRes.json();
+  assert.ok(act.core && Array.isArray(act.points));
+});
+
+test('DC 接口参数校验与未知路径拒绝', async () => {
+  const invalidLead = await fetch(`${base}/api/dc/lead-trades?lead=abc`);
+  assert.equal(invalidLead.status, 400);
+  const badDays = await fetch(`${base}/api/dc/lead-trades?lead=1461252227502051350&days=999`);
+  assert.equal(badDays.status, 400);
+  const missing = await fetch(`${base}/api/dc/lead-performance?lead=999999999`);
+  assert.equal(missing.status, 404);
+  for (const p of ['/api/dc/unknown', '/api/dc/admin']) {
+    const res = await fetch(`${base}${p}`);
+    assert.equal(res.status, 404, `${p} 应返回 404`);
+    const body = await res.json();
+    assert.equal(body.error, 'endpoint not allowed');
+  }
 });

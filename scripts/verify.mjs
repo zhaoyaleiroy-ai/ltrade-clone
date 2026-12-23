@@ -39,8 +39,19 @@ const countMatches = (html, re) => {
 };
 const CONSOLE_ERROR_RE = /(ERROR:CONSOLE|Uncaught |TypeError|ReferenceError|SyntaxError)/;
 
+let dcLeadId = '';
+let dcLeadCount = 0;
+
 async function checkApis() {
   let leadId = '';
+  try {
+    const snap = await fetch(`${BASE}/api/dc/snapshot`);
+    const data = await snap.json();
+    dcLeadCount = Array.isArray(data?.leads) ? data.leads.length : 0;
+    dcLeadId = String(data?.leads?.[0]?.id || '');
+    check('DC 快照含可分析的频道 id', /^\d+$/.test(dcLeadId), dcLeadId || '空');
+    check('DC 快照收录频道', dcLeadCount > 0, `${dcLeadCount} 个`);
+  } catch { /* 下方逐个接口检查会报出具体失败 */ }
   try {
     const snap = await fetch(`${BASE}/api/snapshot`);
     const data = await snap.json();
@@ -54,6 +65,13 @@ async function checkApis() {
       `/api/lead-performance?lead=${leadId}`,
       `/api/lead-trades?lead=${leadId}&days=30`,
       `/api/lead-activity?lead=${leadId}`,
+    ] : []),
+    '/api/dc/meta',
+    '/api/dc/signals',
+    ...(dcLeadId ? [
+      `/api/dc/lead-performance?lead=${dcLeadId}`,
+      `/api/dc/lead-trades?lead=${dcLeadId}&days=30`,
+      `/api/dc/lead-activity?lead=${dcLeadId}`,
     ] : []),
   ];
   check('快照含可分析的带单员 id', /^\d+$/.test(leadId), leadId || '空');
@@ -78,6 +96,7 @@ const ROUTES = [
       ['模拟账本', countMatches(html, /class="panel ledger-card"/) === 1],
       ['最新公开信号有数据', countMatches(html, /class="signal-item /) >= 1],
       ['功能卡片', countMatches(html, /class="panel feature-card"/) >= 4],
+      ['数据源切换', countMatches(html, /data-source="dc"/) === 1 && countMatches(html, /data-source="ltrade"/) === 1],
     ],
   },
   {
@@ -92,7 +111,7 @@ const ROUTES = [
     hash: '#/leaders', name: '带单员广场',
     asserts: (html) => [
       ['页面标题', /<h1[^>]*>带单员广场<\/h1>/.test(html)],
-      ['20 位带单员卡片', countMatches(html, /class="lead-card"/) === 20],
+      [`${dcLeadCount || 19} 个频道卡片`, countMatches(html, /class="lead-card"/) === (dcLeadCount || 19)],
       ['搜索框', /id="lead-search"/.test(html)],
       ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1],
     ],
@@ -238,34 +257,57 @@ async function checkInteractions() {
   try {
     await withCdp(async ({ evaluate, goto, waitFor, consoleErrors }) => {
       // 1) 带单员广场：搜索与持仓筛选
+      const expectedLeads = dcLeadCount || 19;
       await goto(`${BASE}/#/leaders`);
-      const loaded = await waitFor(`document.querySelectorAll('.lead-card').length === 20 ? 'ok' : ''`);
-      check('交互 · 带单员广场初始渲染 20 张卡片', loaded === 'ok');
+      const loaded = await waitFor(`document.querySelectorAll('.lead-card').length === ${expectedLeads} ? 'ok' : ''`);
+      check(`交互 · 带单员广场初始渲染 ${expectedLeads} 张频道卡片`, loaded === 'ok');
 
       const name = await evaluate(`document.querySelector('.lead-card h2')?.textContent?.trim() || ''`);
       await evaluate(`(() => { const el = document.getElementById('lead-search'); el.value = ${JSON.stringify(name)};
         el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
       const searched = await evaluate(`(() => {
         const cards = document.querySelectorAll('.lead-card').length;
-        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) 位带单员/);
+        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) (?:位带单员|个频道)/);
         return { cards, shown: m ? Number(m[1]) : -1, total: m ? Number(m[2]) : -1 };
       })()`);
-      check('交互 · 搜索带单员按结果过滤', searched.shown === searched.cards && searched.shown >= 1 && searched.total === 20,
+      check('交互 · 搜索带单员按结果过滤', searched.shown === searched.cards && searched.shown >= 1 && searched.total === expectedLeads,
         `显示 ${searched.cards} / ${searched.total}`);
 
       await evaluate(`document.getElementById('clear-filters').click(), true`);
       const cleared = await evaluate(`document.querySelectorAll('.lead-card').length`);
-      check('交互 · 清除筛选恢复 20 张', cleared === 20, `卡片数 ${cleared}`);
+      check(`交互 · 清除筛选恢复 ${expectedLeads} 张`, cleared === expectedLeads, `卡片数 ${cleared}`);
 
       await evaluate(`document.querySelector('.filter-chips button')?.click(), true`);
       const filtered = await evaluate(`(() => {
         const chip = document.querySelector('.filter-chips button');
         const cards = document.querySelectorAll('.lead-card').length;
-        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) 位带单员/);
+        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) (?:位带单员|个频道)/);
         return { pressed: chip?.getAttribute('aria-pressed'), cards, shown: m ? Number(m[1]) : -1 };
       })()`);
-      check('交互 · 点击持仓方向筛选生效', filtered.pressed === 'true' && filtered.shown === filtered.cards && filtered.cards <= 20,
+      check('交互 · 点击持仓方向筛选生效', filtered.pressed === 'true' && filtered.shown === filtered.cards && filtered.cards <= expectedLeads,
         `已选=${filtered.pressed}, 显示 ${filtered.cards}`);
+
+      // 1b) 数据源切换：DC 频道 ↔ LTrade 公开，切回后频道卡片恢复
+      await evaluate(`document.querySelector('[data-source="ltrade"]').click(), true`);
+      const toLtrade = await waitFor(`(() => {
+        const pressed = document.querySelector('[data-source="ltrade"]')?.getAttribute('aria-pressed') === 'true';
+        const chip = document.querySelector('#data-status span')?.textContent?.trim() || '';
+        const cards = document.querySelectorAll('.lead-card').length;
+        return pressed && chip && chip !== 'DC 频道' && cards > 0 ? JSON.stringify({ chip, cards, saved: localStorage.getItem('ltrade.source') }) : '';
+      })()`);
+      const ltradeState = toLtrade ? JSON.parse(toLtrade) : null;
+      check('交互 · 切换到 LTrade 公开数据源', Boolean(ltradeState && ltradeState.saved === 'ltrade'),
+        ltradeState ? `状态=${ltradeState.chip}, 卡片=${ltradeState.cards}` : '超时');
+
+      await evaluate(`document.querySelector('[data-source="dc"]').click(), true`);
+      const backDc = await waitFor(`(() => {
+        const pressed = document.querySelector('[data-source="dc"]')?.getAttribute('aria-pressed') === 'true';
+        const chip = document.querySelector('#data-status span')?.textContent?.trim() || '';
+        const cards = document.querySelectorAll('.lead-card').length;
+        return pressed && chip && chip !== '公开资料' && cards === ${expectedLeads} && localStorage.getItem('ltrade.source') === 'dc'
+          ? JSON.stringify({ chip, cards }) : '';
+      })()`);
+      check('交互 · 切回 DC 频道数据源并恢复频道卡片', Boolean(backDc), backDc || '超时');
 
       // 2) 即时信号：切换带单员下拉
       await goto(`${BASE}/#/signals`);

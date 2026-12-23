@@ -56,6 +56,9 @@ input::placeholder { color: var(--muted); }
 .site-nav a:hover { color: var(--ink); background: var(--panel); }
 .site-nav a[aria-current="page"] { color: var(--accent); border-color: currentColor; }
 .masthead-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; margin-inline-start: auto; justify-content: end; }
+.source-switch { display: inline-flex; gap: .2rem; padding: .15rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--bg); }
+.source-switch button { min-block-size: 1.9rem; padding: .15rem .6rem; font-size: .78rem; border-color: transparent; background: transparent; }
+.source-switch button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 .sync-time { font-size: .76rem; font-variant-numeric: tabular-nums; }
 
 /* Common */

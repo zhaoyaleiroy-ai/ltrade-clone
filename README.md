@@ -1,6 +1,7 @@
 # LTrade Clone
 
 模仿 [LTrade · 合約跟單](https://ltrade.letsacme.net/#/overview) 展示效果的独立项目，基于已公开的数据接口复刻「带单员」体系：带单员广场、即时信号、开仓/加仓/减仓/平仓记录、持仓与绩效分析。
+另接入用户自有的 **DC forward 频道数据源**：把 `dc-forwarder` 里每个已订阅的 Discord 信号频道视为一位带单员，用同一套页面与字段展示各频道的归档信号与模拟绩效（右上角可切换「DC 频道 / LTrade 公开」，详见下文）。
 
 > **Agent 必读约束**：任何 AI 在本仓库开发前必须先读并遵守 [`AGENTS.md`](./AGENTS.md)（`CLAUDE.md` 亦指向它）。
 > 核心铁律：以目标 URL 为唯一参照基准，所有页面、路由、视觉、字段与交互都先对照目标站再实现；
@@ -26,10 +27,32 @@
 
 ## 本实现（独立代码，零第三方依赖）
 
-- `server.mjs`：Node.js 原生 HTTP 服务，提供静态文件 + 同源公开只读接口代理（白名单、20s 缓存、请求合并、上游失败回退 `data/sample/` 样本数据、不转发任何鉴权头）。
+- `server.mjs`：Node.js 原生 HTTP 服务，提供静态文件 + 同源公开只读接口代理（白名单、20s 缓存、请求合并、上游失败回退 `data/sample/` 样本数据、不转发任何鉴权头）；并新增 DC 频道数据源接口（读取服务器 `shared/dc-leads.json`，本地回退 `data/dc/leads.json` 样本）。
 - `index.html` / `styles.css` / `app.js`：Hash 路由 SPA，独立的深色绿黑主题与页面实现。
 - 已实现页面：`#/` 首页（落地页 + 模拟账本 + 最新公开信号）、`#/overview` 总览、`#/leaders` 带单员广场（搜索 / 持仓方向筛选 / 72h 估算排序 / 卡片）、`#/signals` 即时信号（带单员筛选 / 30s 自动刷新）、`#/analysis` 带单员分析（核心绩效 / 权益曲线 / 持仓 / 已实现损益 / 成交明细 / 开加减平统计）、`#/plans` 方案、`#/faq` 常见问题。
 - 未实现页面（目标站需登录，不在公开只读参照范围）：我的跟单、我的带单员、管理总览、会员管理、跟单监控。若要实现先问用户。
+
+### DC 频道数据源（每频道 = 一位带单员）
+
+- **同步脚本**：`scripts/dc_forward_sync.py` 只读 `dc-forwarder` 的 `config.json` 与 `data/archive.db`，按频道独立回放近 N 天（默认 30）消息并跑 `copy_engine.Account` 模拟（与 `intel.simulate` 同口径：$4000 初始、每笔 $1000、滑点 2%、`reject_syms` 生效），输出单个 JSON 数据集；不写入 `dc-forwarder` 任何文件。
+  ```bash
+  python3 scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30
+  ```
+- **数据集内容**：频道元信息（名称、服务器 guild、启用状态）、近窗口信号事件（开仓/卖方开仓/加仓/减仓/平仓/行情更新）、持仓、成交明细、已平仓回合、已实现损益、按 UTC 日历日的收益率曲线（含最大回撤）、开加减平统计。
+- **数据源降级**：服务优先读 `DC_DATA_FILE`（默认 `/opt/ltrade-clone/shared/dc-leads.json`），不存在/不可解析时回退仓库内样本 `data/dc/leads.json`；响应头 `X-Data-Source: dc-live | dc-sample`。前端状态标签同步显示「DC 频道」或「样本资料」。
+- **定时刷新**：服务器 crontab 每 10 分钟执行 `dc_forward_sync.py` 原子替换 `shared/dc-leads.json`（脚本先写 `.tmp` 再 `os.replace`）；Node 侧按文件 mtime 缓存，无需重启服务。
+- **DC 接口（与目标站 `/api/*` 同构，字段语义见 `server.mjs`）**：
+
+| 接口 | 内容 |
+| --- | --- |
+| `/api/dc/meta` | 生成时间、窗口天数、频道总数/活跃数、信号数 |
+| `/api/dc/snapshot` | `leads[]`（每个频道一个带单员，附 `holdings`、`recent` 最近 60 条信号、`recentRealized`） |
+| `/api/dc/signals` | 全部信号事件（按时间倒序） |
+| `/api/dc/lead-performance?lead=<频道id>` | `{data:{roi,pnl,winRate,drawdown,points}}` |
+| `/api/dc/lead-trades?lead=<频道id>&days=30` | `{ready,rows,rounds,more}`（`days` 按生成时间裁剪） |
+| `/api/dc/lead-activity?lead=<频道id>` | 核心统计、`points`、`actions`、曲线 |
+
+- **校验**：`lead` 必须为 1–25 位数字（否则 400）、`days` 必须为 1–365 整数（否则 400）、未知频道 404、未知 `/api/dc/*` 一律 404 `endpoint not allowed`；接口只读且不回传任何凭据。
 
 ### 运行
 
@@ -64,6 +87,9 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | 带单员卡片「近 72 小时估算收益率」 | 目标站自研估算 | 以 `recentRealized` 近 72h 已实现 + `holdings` 标记价浮盈 ÷ `balance` 估算 | 仅能使用公开字段，口径为独立近似实现 |
 | 登录/实盘/管理功能 | 需注册登录、绑定 Binance API | 不实现 | 超出公开只读参照边界，按 `AGENTS.md` 铁律 2 禁止绕过鉴权 |
 | 文字与字体 | 繁体中文（`lang="zh-Hant-TW"`、`PingFang TC`/`Noto Sans TC`） | 全部中文简体（`lang="zh-Hans-CN"`、`PingFang SC`/`Noto Sans SC`/`Microsoft YaHei`） | 用户明确要求「以后的字体全部使用中文简体」，按 `AGENTS.md` 铁律 5 显式覆盖；外部接口返回的带单员名称原样保留 |
+| DC 频道数据源 | 目标站只有币安合约带单员维度，无 Discord 频道 | 右上角新增「DC 频道 / LTrade 公开」数据源切换，把用户自有 `dc-forwarder` 的每个订阅频道映射为一位带单员，复用同一套页面/字段 | 用户明确要求「一个频道即为一个带单员的维度」；默认数据源为 DC 频道，可切回目标站公开数据对照 |
+| DC 频道标的与口径 | 币安 USDⓈ-M 永续合约、USDT 保证金、目标站自研绩效口径 | 频道信号为美股/期权（权利金），盈亏与权益单位为 USD；按 `dc-forwarder` 模拟口径回放（$4000 起、每笔 $1000、滑点 2%、减去 `reject_syms`、30 天窗口），卡片与图表标注「频道模拟账户」 | DC 信号本身是期权/美股而非合约，只能按 `dc-forwarder` 现有模拟账本口径聚合；结构字段与目标站保持一致以便复用页面 |
+| DC 图片消息 | — | 归档中纯图片无文本消息未接 OCR，只计入 `ocrSkipped` 统计、不产生信号 | 当前归档链路未做 OCR，避免臆测图片内容 |
 
 ## 线上部署
 
@@ -79,12 +105,17 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
   脚本更新时把 `scripts/deploy_server.sh` 覆盖到 `/opt/ltrade-clone/deploy.sh`。
 - 回滚：`ln -sfn /opt/ltrade-clone/releases/<上一版本SHA> /opt/ltrade-clone/current && systemctl restart ltrade-clone`
 - 日志：`sudo journalctl -u ltrade-clone -n 100 --no-pager`；`/var/log/nginx/access.log`、`/var/log/nginx/error.log`
+- DC 频道数据刷新：`/opt/ltrade-clone/shared/dc-leads.json` 由服务器 crontab 每 10 分钟执行
+  `python3 /opt/ltrade-clone/current/scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30`
+  生成（只读 `dc-forwarder` 归档，不写其任何文件）；Node 服务按 mtime 自动重载，无需重启。
 - nginx：`/etc/nginx/sites-available/ltrade-clone`；证书：`/etc/nginx/ssl/ltrade-clone/`（acme.sh，webroot `/var/www/ltrade-acme`）
 
 ## 状态
 
 公开页面与展示链路已实现，按目标站页面结构、术语、配色与公开字段口径完成验收，并已部署上线：
 <https://ltrade-clone.43-128-156-201.sslip.io/>
+
+DC 频道（每频道一位带单员）数据源已接入：`/api/dc/*` 接口、前端数据源切换、19 个订阅频道（活跃频道 15 个）的 30 天归档信号与模拟绩效，线上由定时任务刷新 `shared/dc-leads.json`。
 
 ## 仓库
 

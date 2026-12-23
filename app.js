@@ -10,8 +10,14 @@ const SAMPLE = {
   '/api/lead-activity': './data/sample/lead-activity.json',
 };
 
+const initialMode = (() => {
+  try { return localStorage.getItem('ltrade.source') === 'ltrade' ? 'ltrade' : 'dc'; } catch { return 'dc'; }
+})();
+
 const state = {
+  mode: initialMode, // 'dc' = DC forward 频道（每频道一位带单员）；'ltrade' = 目标站公开数据
   snapshot: null,
+  dcSignals: null,
   demoOverview: null,
   demoPoints: null,
   perf: new Map(),
@@ -24,6 +30,22 @@ const state = {
   lastSync: 0,
   source: 'upstream',
 };
+
+const isDc = () => state.mode === 'dc';
+
+function mapApiPath(path) {
+  if (!isDc()) return path;
+  const [base, query] = path.split('?');
+  const mapped = {
+    '/api/snapshot': '/api/dc/snapshot',
+    '/api/lead-performance': '/api/dc/lead-performance',
+    '/api/lead-trades': '/api/dc/lead-trades',
+    '/api/lead-activity': '/api/dc/lead-activity',
+    '/api/signals': '/api/dc/signals',
+  }[base];
+  if (!mapped) return path;
+  return query ? `${mapped}?${query}` : mapped;
+}
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -58,11 +80,12 @@ const actionLabel = (a) => ({ BUY: 'Buy', SELL: 'Sell' }[a] || a || '—');
 async function api(path) {
   let res;
   try {
-    res = await fetch(path, { headers: { Accept: 'application/json' } });
+    res = await fetch(mapApiPath(path), { headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    state.source = res.headers.get('X-Data-Source') || 'upstream';
+    state.source = res.headers.get('X-Data-Source') || (isDc() ? 'dc-live' : 'upstream');
     return await res.json();
   } catch (err) {
+    if (isDc()) throw err;
     const sample = SAMPLE[path.split('?')[0]];
     if (sample) {
       state.source = 'sample';
@@ -96,6 +119,7 @@ function estimate72hRoi(lead) {
 }
 
 function allSignals() {
+  if (isDc()) return [...(state.dcSignals || [])].sort((a, b) => Number(b.time) - Number(a.time));
   const rows = [];
   for (const lead of state.snapshot?.leads || []) {
     for (const t of lead.recent || []) {
@@ -106,6 +130,19 @@ function allSignals() {
 }
 
 async function loadCore() {
+  if (isDc()) {
+    const [snapshot, signals] = await Promise.all([api('/api/snapshot'), api('/api/signals')]);
+    state.snapshot = snapshot;
+    state.dcSignals = signals.signals || [];
+    state.demoOverview = null;
+    state.demoPoints = null;
+    state.lastSync = Date.now();
+    state.perf.clear();
+    if (!state.analysisLead && snapshot.leads?.length) state.analysisLead = String(snapshot.leads[0].id);
+    await loadPerformanceBatch();
+    return;
+  }
+  state.dcSignals = null;
   const [snapshot, demoOverview, demoPoints] = await Promise.all([
     api('/api/snapshot'), api('/api/demo/overview'), api('/api/demo/points'),
   ]);
@@ -113,6 +150,7 @@ async function loadCore() {
   state.demoOverview = demoOverview;
   state.demoPoints = demoPoints;
   state.lastSync = Date.now();
+  state.perf.clear();
   if (!state.analysisLead && snapshot.leads?.length) state.analysisLead = String(snapshot.leads[0].id);
   await loadPerformanceBatch();
 }
@@ -151,7 +189,10 @@ function svgLine(points, opts = {}) {
 }
 
 function leadCard(lead) {
-  const pnl = holdingsPnl(lead);
+  const dc = isDc();
+  const pnl = dc
+    ? (lead.holdings || []).reduce((s, h) => s + Number(h.pnl || 0), 0)
+    : holdingsPnl(lead);
   const perf = state.perf.get(String(lead.id));
   const roi30 = perf?.roi;
   const est = estimate72hRoi(lead);
@@ -161,40 +202,47 @@ function leadCard(lead) {
   const syms = holdings.map((h) => {
     const s = String(h.side || '').toUpperCase();
     const key = `${h.symbol}:${s}`;
+    const label = dc
+      ? `${coinOf(h.symbol)}${h.strike != null ? ` ${Number(h.strike)}${h.cp || ''}` : ''}`
+      : coinOf(h.symbol);
     return `<li><button type="button" class="pos-tag ${sideClass(s)}" data-holding="${esc(key)}"
-      aria-pressed="${state.holdingFilter.has(key)}" title="筛选同方向持仓">
-      <span>${s === 'SHORT' ? '↓' : '↑'}</span><span>${esc(coinOf(h.symbol))}</span>
+      aria-pressed="${state.holdingFilter.has(key)}" title="${esc(dc ? (h.contract || h.symbol) : '筛选同方向持仓')}">
+      <span>${s === 'SHORT' ? '↓' : '↑'}</span><span>${esc(label)}</span>
       <span class="pos-side">${s === 'SHORT' ? '空' : '多'}</span></button></li>`;
   }).join('');
   const trend = perf?.points?.length
     ? `<figure class="lead-trend">${svgLine(perf.points.map((p) => [p[0], p[1]]), { color: (perf.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83' })}
-        <figcaption>近 30 天收益率</figcaption></figure>`
+        <figcaption>近 ${state.snapshot?.windowDays || 30} 天收益率</figcaption></figure>`
     : '';
+  const cur = dc ? 'USD' : 'USDT';
   return `<article class="lead-card" data-tone="${tone}">
     <header>
       <span class="lead-monogram" aria-hidden="true">${esc(monogram)}</span>
       <div>
         <div class="row" style="gap:.35rem"><h2>${esc(lead.name)}</h2>
+          ${dc && lead.guild ? `<span class="chip">${esc(lead.guild)}</span>` : ''}
           ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公开</span>' : ''}</div>
-        <p class="lead-card-id">ID ${esc(lead.id)}</p>
-        <span class="chip lead-status ok"><i class="status-dot"></i><span>${lead.error ? '同步异常' : '同步正常'}</span></span>
+        <p class="lead-card-id">${dc ? '频道 ' : 'ID '}${esc(lead.id)}</p>
+        <span class="chip lead-status ok"><i class="status-dot"></i><span>${dc ? (lead.enabled === false ? '未启用' : '信号同步') : (lead.error ? '同步异常' : '同步正常')}</span></span>
       </div>
     </header>
     <div>
       <div class="lead-performance">
         <dl class="lead-open">
-          <div><dt>持仓损益（USDT）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
-          <div><dt>近 30 天收益率</dt><dd class="${pnlClass(roi30)}">${fmtPct(roi30)}</dd></div>
+          <div><dt>持仓损益（${cur}）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
+          <div><dt>近 ${state.snapshot?.windowDays || 30} 天收益率</dt><dd class="${pnlClass(roi30)}">${fmtPct(roi30)}</dd></div>
           <div><dt>近 72 小时估算</dt><dd class="${pnlClass(est)}">${fmtPct(est)}</dd></div>
         </dl>
         ${trend}
       </div>
       <dl class="lead-stats" style="margin-block-start:.45rem">
-        <div><dt>带单余额（USDT）</dt><dd>${fmtCompact(lead.balance)}</dd></div>
+        <div><dt>${dc ? `模拟权益（${cur}）` : '带单余额（USDT）'}</dt><dd>${fmtCompact(lead.balance)}</dd></div>
         <div><dt>胜率</dt><dd>${Number.isFinite(perf?.winRate) ? fmtPct(perf.winRate, 1) : '—'}</dd></div>
         <div><dt>最大回撤</dt><dd class="loss">${Number.isFinite(perf?.drawdown) ? fmtPct(perf.drawdown, 1) : '—'}</dd></div>
       </dl>
       <dl class="lead-meta">
+        ${dc ? `<div><dt>信号</dt><dd>${fmtInt(lead.signalsCount)} 笔</dd></div>
+        <div><dt>已平仓</dt><dd>${fmtInt(lead.tradesCount)} 笔</dd></div>` : ''}
         <div><dt>同步</dt><dd>${fmtTime(lead.up)}</dd></div>
       </dl>
       <div>
@@ -210,6 +258,22 @@ function leadCard(lead) {
 }
 
 function signalItem(s, showLead = true) {
+  if (isDc()) {
+    const cls = String(s.positionSide).toUpperCase() === 'SHORT' ? 'short' : 'long';
+    const badgeCls = s.action === 'TRIM' || s.action === 'CLOSE' ? 'short' : cls;
+    return `<div class="signal-item ${cls}">
+      <span class="side ${badgeCls}">${esc(s.actionLabel || s.action || '信号')}</span>
+      <div>
+        <div class="row" style="gap:.4rem">
+          <span class="signal-sym">${esc(s.contract || s.symbol || '—')}</span>
+          ${s.baseSymbol && s.contract && s.contract !== s.baseSymbol ? `<span class="tag ${cls}">${esc(s.baseSymbol)}</span>` : ''}
+          <span class="tag ${cls}">${cls === 'short' ? '空' : '多'}</span>
+        </div>
+        <div class="signal-meta">${showLead ? `${esc(s.leadName || '')} · ` : ''}${fmtTime(s.time)}</div>
+      </div>
+      <div class="signal-price">${s.price != null ? fmtNum(s.price, 2) : '—'}<div class="signal-meta">${s.contract && s.contract !== s.baseSymbol ? '权利金' : '价格'}</div></div>
+    </div>`;
+  }
   const isBuy = String(s.side).toUpperCase() === 'BUY';
   const cls = sideClass(s.positionSide);
   return `<div class="signal-item ${cls}">
@@ -241,30 +305,54 @@ function demoLedger() {
   </section>`;
 }
 
+function dcSummaryCard() {
+  const leads = state.snapshot?.leads || [];
+  const signals = state.dcSignals || [];
+  const totalEquity = leads.reduce((s, l) => s + Number(l.balance || 0), 0);
+  const totalPnl = leads.reduce((s, l) => s + Number(l.pnl || 0), 0);
+  const active = leads.filter((l) => Number(l.signalsCount) > 0).length;
+  const days = state.snapshot?.windowDays || 30;
+  return `<section class="panel ledger-card">
+    <div class="row-between"><h2>DC 频道信号概况</h2><span class="chip ok">频道即带单员</span></div>
+    <dl class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-block-start:.7rem">
+      <div class="kpi"><dt>收录频道</dt><dd>${fmtInt(leads.length)}</dd></div>
+      <div class="kpi"><dt>活跃频道</dt><dd>${fmtInt(active)}</dd></div>
+      <div class="kpi"><dt>近 ${days} 天信号</dt><dd>${fmtInt(signals.length)}</dd></div>
+      <div class="kpi"><dt>合计模拟盈亏（USD）</dt><dd class="${pnlClass(totalPnl)}">${totalPnl >= 0 ? '+' : ''}${fmtNum(totalPnl)}</dd></div>
+    </dl>
+    <p class="hint" style="margin-block-start:.7rem">每频道独立模拟：$${fmtInt(state.snapshot?.initialCash || 1000)} 起、$1000/笔、滑点 2%、最多 6 笔并发；合计权益 ${fmtNum(totalEquity)} USD。</p>
+  </section>`;
+}
+
+const ledgerCard = () => (isDc() ? dcSummaryCard() : demoLedger());
+
 function viewGuest() {
   const signals = allSignals().slice(0, 5);
+  const dc = isDc();
   return `<div class="stack" style="gap:2rem">
     <section class="landing-hero">
       <div class="hero-copy">
-        <p class="product-kicker">币安 USDⓈ-M 永续合约跟单</p>
+        <p class="product-kicker">${dc ? 'DC Forward 频道信号 · 频道即带单员' : '币安 USDⓈ-M 永续合约跟单'}</p>
         <h1><span>看懂信号。</span><span>先用模拟跟一遍。</span></h1>
-        <p class="hero-intro">选一位带单员，用模拟资金即时跟单。追踪即时信号，紧跟每一笔新信号。</p>
+        <p class="hero-intro">${dc
+    ? '每个 Discord 信号频道即一位带单员。追踪开仓、加减仓与平仓信号，用模拟账户复盘每个频道的表现。'
+    : '选一位带单员，用模拟资金即时跟单。追踪即时信号，紧跟每一笔新信号。'}</p>
         <div class="row hero-actions">
           <a class="chip on" style="padding:.65rem 1.1rem;font-size:.9rem" href="#/leaders">免费开始模拟 ↗</a>
           <button type="button" data-nav="#/signals">查看公开信号</button>
         </div>
-        <p class="hint" style="margin-block-start:.8rem">免登入・仅供查看 · 免费模拟无须付款或绑定 Binance API。</p>
+        <p class="hint" style="margin-block-start:.8rem">${dc ? '免登入 · 仅供查看 · 数据来源 DC forward 归档信号' : '免登入・仅供查看 · 免费模拟无须付款或绑定 Binance API。'}</p>
       </div>
-      ${demoLedger()}
+      ${ledgerCard()}
     </section>
     <section class="panel">
-      <div class="row-between" style="margin-block-end:.8rem"><h2>最新公开信号</h2>
+      <div class="row-between" style="margin-block-end:.8rem"><h2>${dc ? '最新频道信号' : '最新公开信号'}</h2>
         <a href="#/signals">查看所有即时信号 →</a></div>
       <div class="signal-list">${signals.map((s) => signalItem(s)).join('') || '<p class="hint">正在读取公开信号…</p>'}</div>
     </section>
     <section class="grid-4">
       <div class="panel feature-card"><span class="feature-icon">◉</span><h3>挑选带单员</h3>
-        <p>查看报酬、回撤、胜率和公开成交，再选择你想跟的策略。</p><a href="#/leaders">浏览带单员 →</a></div>
+        <p>${dc ? '查看各频道模拟报酬、回撤、胜率和信号记录，再选择你想跟的频道。' : '查看报酬、回撤、胜率和公开成交，再选择你想跟的策略。'}</p><a href="#/leaders">浏览带单员 →</a></div>
       <div class="panel feature-card"><span class="feature-icon">⇄</span><h3>跑回测，再即时模拟</h3>
         <p>用自己的策略参数重跑历史信号，再用免费账本观察新信号的模拟成交。</p></div>
       <div class="panel feature-card"><span class="feature-icon">▥</span><h3>准备好再开通实盘</h3>
@@ -283,28 +371,41 @@ function viewOverview() {
   const leads = [...(state.snapshot?.leads || [])].sort((a, b) => (estimate72hRoi(b) ?? -9) - (estimate72hRoi(a) ?? -9));
   const signals = allSignals().slice(0, 10);
   const totalHoldings = leads.reduce((s, l) => s + (l.holdings?.length || 0), 0);
+  const days = state.snapshot?.windowDays || 30;
+  const kpiRows = isDc()
+    ? [
+      ['收录频道', fmtInt(leads.length)],
+      ['目前持仓数', fmtInt(totalHoldings)],
+      [`近 ${days} 天信号`, fmtInt(allSignals().length)],
+      ['活跃频道', fmtInt(leads.filter((l) => Number(l.signalsCount) > 0).length)],
+    ]
+    : [
+      ['收录带单员', fmtInt(leads.length)],
+      ['目前持仓数', fmtInt(totalHoldings)],
+      ['近 72 小时成交', fmtInt(leads.reduce((s, l) => s + (l.recentRealized?.length || 0), 0))],
+      ['公开信号', fmtInt(allSignals().length)],
+    ];
   return `<div class="stack" style="gap:1.25rem">
     <header class="page-head"><h1>总览</h1>
-      <p class="hint">公开带单员资料、模拟账本与最新开平仓动态 · 时间依装置时区显示。</p></header>
+      <p class="hint">${isDc()
+    ? 'DC forward 频道维度 · 每个频道一位带单员 · 数据由归档信号聚合，时间依装置时区显示。'
+    : '公开带单员资料、模拟账本与最新开平仓动态 · 时间依装置时区显示。'}</p></header>
     <div class="grid-3">
-      ${demoLedger()}
+      ${ledgerCard()}
       <section class="panel">
-        <h2>带单员概况</h2>
+        <h2>${isDc() ? '频道概况' : '带单员概况'}</h2>
         <dl class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-          <div class="kpi"><dt>收录带单员</dt><dd>${fmtInt(leads.length)}</dd></div>
-          <div class="kpi"><dt>目前持仓数</dt><dd>${fmtInt(totalHoldings)}</dd></div>
-          <div class="kpi"><dt>近 72 小时成交</dt><dd>${fmtInt(leads.reduce((s, l) => s + (l.recentRealized?.length || 0), 0))}</dd></div>
-          <div class="kpi"><dt>公开信号</dt><dd>${fmtInt(allSignals().length)}</dd></div>
+          ${kpiRows.map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
         </dl>
-        <p class="hint" style="margin-block-start:.8rem">持仓损益依目前标记价估算，未扣手续费及资金费。</p>
+        <p class="hint" style="margin-block-start:.8rem">${isDc() ? '持仓损益依模拟账本标记价估算，未计手续费；不同频道独立模拟。' : '持仓损益依目前标记价估算，未扣手续费及资金费。'}</p>
       </section>
       <section class="panel">
-        <div class="row-between" style="margin-block-end:.6rem"><h2>最新公开信号</h2><a href="#/signals">全部 →</a></div>
+        <div class="row-between" style="margin-block-end:.6rem"><h2>${isDc() ? '最新频道信号' : '最新公开信号'}</h2><a href="#/signals">全部 →</a></div>
         <div class="signal-list">${signals.slice(0, 4).map((s) => signalItem(s)).join('')}</div>
       </section>
     </div>
     <section class="panel">
-      <div class="row-between" style="margin-block-end:.8rem"><h2>带单员速览</h2><a href="#/leaders">前往带单员广场 →</a></div>
+      <div class="row-between" style="margin-block-end:.8rem"><h2>${isDc() ? '频道速览' : '带单员速览'}</h2><a href="#/leaders">前往带单员广场 →</a></div>
       <div class="lead-grid">${leads.slice(0, 6).map(leadCard).join('')}</div>
     </section>
   </div>`;
@@ -319,7 +420,8 @@ function viewLeaders() {
   }
   const q = state.search.trim().toLowerCase();
   const filtered = all.filter((l) => {
-    if (q && !String(l.name).toLowerCase().includes(q) && !String(l.id).includes(q)) return false;
+    if (q && !String(l.name).toLowerCase().includes(q) && !String(l.id).includes(q)
+      && !(isDc() && String(l.guild || '').toLowerCase().includes(q))) return false;
     if (state.holdingFilter.size) {
       const keys = new Set((l.holdings || []).map((h) => `${h.symbol}:${String(h.side || '').toUpperCase()}`));
       for (const k of state.holdingFilter) if (!keys.has(k)) return false;
@@ -329,17 +431,20 @@ function viewLeaders() {
   const chips = [...filterKeys.values()].slice(0, 24).map((f) => `<button type="button"
     data-holding="${esc(f.key)}" aria-pressed="${state.holdingFilter.has(f.key)}">
     ${esc(coinOf(f.symbol))} · ${f.side === 'SHORT' ? '空' : '多'}</button>`).join('');
+  const days = state.snapshot?.windowDays || 30;
   return `<div class="stack">
     <header class="page-head"><h1>带单员广场</h1>
-      <p class="hint">依近 72 小时估算收益率由高到低排序，资料不足或过期者列于组末。持仓损益依目前标记价估算。</p></header>
+      <p class="hint">${isDc()
+    ? `以 DC forward 频道为带单员维度，依近 ${days} 天模拟收益率由高到低排序，资料不足或停用频道列于组末。持仓损益依模拟账本标记价估算。`
+    : '依近 72 小时估算收益率由高到低排序，资料不足或过期者列于组末。持仓损益依目前标记价估算。'}</p></header>
     <div class="filter-bar">
-      <input type="search" id="lead-search" placeholder="搜寻带单员" value="${esc(state.search)}" aria-label="搜寻带单员">
+      <input type="search" id="lead-search" placeholder="${isDc() ? '搜索频道名称 / ID / 服务器' : '搜寻带单员'}" value="${esc(state.search)}" aria-label="${isDc() ? '搜索频道' : '搜寻带单员'}">
       <span class="hint">依目前持仓筛选（可复选）</span>
       <button type="button" class="secondary" id="clear-filters">清除筛选</button>
     </div>
     <div class="filter-chips">${chips}</div>
-    <p class="hint">共 ${filtered.length} / ${all.length} 位带单员</p>
-    <div class="lead-grid">${filtered.map(leadCard).join('') || '<p class="hint">没有符合条件的带单员。</p>'}</div>
+    <p class="hint">共 ${filtered.length} / ${all.length} ${isDc() ? '个频道' : '位带单员'}</p>
+    <div class="lead-grid">${filtered.map(leadCard).join('') || `<p class="hint">没有符合条件的${isDc() ? '频道' : '带单员'}。</p>`}</div>
   </div>`;
 }
 
@@ -348,16 +453,19 @@ function viewSignals() {
   if (state.signalLead !== 'all') rows = rows.filter((r) => String(r.leadId) === String(state.signalLead));
   const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
     ${String(state.signalLead) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
+  const dc = isDc();
   return `<div class="stack">
     <header class="page-head"><h1>即时信号</h1>
-      <p class="hint">接收所有收录带单员的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。</p></header>
+      <p class="hint">${dc
+    ? '汇集所有 DC forward 频道的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。'
+    : '接收所有收录带单员的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。'}</p></header>
     <div class="filter-bar">
-      <label class="hint" for="signal-lead">带单员</label>
-      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>全部带单员</option>${options}</select>
+      <label class="hint" for="signal-lead">${dc ? '频道' : '带单员'}</label>
+      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>${dc ? '全部频道' : '全部带单员'}</option>${options}</select>
       <button type="button" id="refresh-signals">重新整理</button>
       <span class="hint">共 ${rows.length} 笔</span>
     </div>
-    <section class="panel"><h2>最新开平仓动态</h2>
+    <section class="panel"><h2>${dc ? '最新频道信号' : '最新开平仓动态'}</h2>
       <div class="signal-list">${rows.slice(0, 120).map((s) => signalItem(s)).join('') || '<p class="hint">暂无信号</p>'}</div>
     </section>
   </div>`;
@@ -366,18 +474,23 @@ function viewSignals() {
 function viewAnalysis() {
   const lead = leadById(state.analysisLead);
   if (!lead) return `<section class="panel"><h1>带单员分析</h1><p class="hint">目前没有带单员可查看。</p></section>`;
+  const dc = isDc();
+  const cur = dc ? 'USD' : 'USDT';
+  const days = state.snapshot?.windowDays || 30;
   const perf = state.perf.get(String(lead.id));
   const detail = String(state.analysisDetail?.lead) === String(lead.id) ? state.analysisDetail.data : null;
   const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
     ${String(l.id) === String(lead.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
-  const pnl = holdingsPnl(lead);
+  const pnl = dc
+    ? (lead.holdings || []).reduce((s, h) => s + Number(h.pnl || 0), 0)
+    : holdingsPnl(lead);
   const holdings = lead.holdings || [];
   const holdingsTable = holdings.length ? `<div class="table-wrap"><table>
-    <thead><tr><th>合约</th><th>方向</th><th>数量</th><th>开仓均价</th><th>标记价</th><th>持仓损益（USDT）</th></tr></thead>
+    <thead><tr><th>合约</th><th>方向</th><th>数量</th><th>开仓均价</th><th>标记价</th><th>持仓损益（${cur}）</th></tr></thead>
     <tbody>${holdings.map((h) => {
       const dir = String(h.side).toUpperCase() === 'SHORT' ? -1 : 1;
-      const hp = (Number(h.mark) - Number(h.entry)) * Number(h.qty) * dir;
-      return `<tr><td class="sym">${esc(h.symbol)}</td><td><span class="tag ${sideClass(h.side)}">${esc(h.side)}</span></td>
+      const hp = dc ? Number(h.pnl || 0) : (Number(h.mark) - Number(h.entry)) * Number(h.qty) * dir;
+      return `<tr><td class="sym">${esc(h.contract || h.symbol)}</td><td><span class="tag ${sideClass(h.side)}">${esc(h.side)}</span></td>
         <td>${fmtNum(h.qty, 4)}</td><td>${fmtNum(h.entry, 4)}</td><td>${fmtNum(h.mark, 4)}</td>
         <td class="${pnlClass(hp)}">${hp >= 0 ? '+' : ''}${fmtNum(hp)}</td></tr>`;
     }).join('')}</tbody></table></div>` : '<p class="hint">目前空仓</p>';
@@ -387,21 +500,34 @@ function viewAnalysis() {
   const rounds = detail?.rounds || [];
   const actionCounts = { 开仓: 0, 加仓: 0, 减仓: 0, 平仓: 0 };
   for (const r of detail?.rows || []) if (actionCounts[r.action] != null) actionCounts[r.action]++;
+  const recentHead = dc ? '<tr><th>时间</th><th>合约</th><th>动作</th><th>价格</th><th>频道</th></tr>'
+    : '<tr><th>时间</th><th>合约</th><th>买卖</th><th>价格</th><th>数量</th></tr>';
+  const recentBody = dc
+    ? recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.contract || r.symbol)}</td>
+        <td><span class="tag ${String(r.positionSide).toUpperCase() === 'SHORT' ? 'short' : 'long'}">${esc(r.actionLabel || r.action)}</span></td>
+        <td>${fmtNum(r.price, 2)}</td><td>${esc(r.leadName || '')}</td></tr>`).join('')
+    : recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
+        <td><span class="tag ${sideClass(r.positionSide)}">${actionLabel(r.side)}</span></td>
+        <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td></tr>`).join('');
   return `<div class="stack">
     <header class="page-head"><h1>带单员分析</h1>
-      <p class="hint">依带单员查看持仓、成交、损益和历史绩效。时间依装置时区显示。</p></header>
+      <p class="hint">${dc
+    ? '以 DC forward 频道为带单员维度，查看持仓、成交、损益和历史模拟绩效。时间依装置时区显示。'
+    : '依带单员查看持仓、成交、损益和历史绩效。时间依装置时区显示。'}</p></header>
     <div class="filter-bar">
-      <label class="hint" for="analysis-lead">带单员</label>
+      <label class="hint" for="analysis-lead">${dc ? '频道' : '带单员'}</label>
       <select id="analysis-lead">${options}</select>
-      <span class="hint">同步 ${fmtTime(lead.up)}</span>
+      <span class="hint">${dc ? '数据更新' : '同步'} ${fmtTime(lead.up)}</span>
       ${state.loadingDetail ? '<span class="chip warn">读取成交明细…</span>' : ''}
     </div>
     <section class="panel">
       <h2>核心绩效</h2>
-      <p class="hint">带单员原始统计 · 币安公开历史仓位 · 近期收益率与回撤</p>
+      <p class="hint">${dc
+    ? `频道模拟账户 · 近 ${days} 天归档信号按 dc-forwarder 口径回放（$${fmtInt(lead.initialCash || 1000)} 起、$1000/笔、滑点 2%）`
+    : '带单员原始统计 · 币安公开历史仓位 · 近期收益率与回撤'}</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
-        <div class="kpi"><dt>近 30 天收益率</dt><dd class="${pnlClass(perf?.roi)}">${fmtPct(perf?.roi)}</dd></div>
-        <div class="kpi"><dt>盈亏（USDT）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
+        <div class="kpi"><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(perf?.roi)}">${fmtPct(perf?.roi)}</dd></div>
+        <div class="kpi"><dt>盈亏（${cur}）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
         <div class="kpi"><dt>胜率</dt><dd>${fmtPct(perf?.winRate, 1)}</dd></div>
         <div class="kpi"><dt>最大回撤</dt><dd class="loss">${fmtPct(perf?.drawdown, 1)}</dd></div>
       </dl>
@@ -409,14 +535,16 @@ function viewAnalysis() {
       <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: (perf?.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })}</div>
     </section>
     <section class="panel">
-      <h2>依公开成交推算的持仓</h2>
-      <p class="hint">目前持仓损益合计 <strong class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)} USDT</strong></p>
+      <h2>${dc ? '当前持仓（模拟账本）' : '依公开成交推算的持仓'}</h2>
+      <p class="hint">目前持仓损益合计 <strong class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)} ${cur}</strong></p>
       <div style="margin-block-start:.6rem">${holdingsTable}</div>
     </section>
     <section class="grid-2">
       <div class="panel">
         <h2>最近已实现损益</h2>
-        <p class="hint">显示纪录合计 · USDT · 最多显示 20 笔币安公开的 USDT 合约减仓、平仓损益，未扣手续费及资金费。</p>
+        <p class="hint">${dc
+    ? `模拟账本减仓、平仓已实现损益 · ${cur} · 最多显示 20 笔`
+    : '显示纪录合计 · USDT · 最多显示 20 笔币安公开的 USDT 合约减仓、平仓损益，未扣手续费及资金费。'}</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
           <thead><tr><th>时间</th><th>合约</th><th>方向</th><th>已实现损益</th></tr></thead>
           <tbody>${realizedRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
@@ -426,18 +554,20 @@ function viewAnalysis() {
       </div>
       <div class="panel">
         <h2>最近成交信号</h2>
-        <p class="hint">原因显示公开委托类型。成交损益来自币安公开纪录，未扣手续费及资金费。</p>
+        <p class="hint">${dc
+    ? '来自该频道的最近解析信号（开仓 / 卖方开仓 / 加仓 / 减仓 / 平仓 / 行情更新）。'
+    : '原因显示公开委托类型。成交损益来自币安公开纪录，未扣手续费及资金费。'}</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
-          <thead><tr><th>时间</th><th>合约</th><th>买卖</th><th>价格</th><th>数量</th></tr></thead>
-          <tbody>${recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
-            <td><span class="tag ${sideClass(r.positionSide)}">${actionLabel(r.side)}</span></td>
-            <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td></tr>`).join('')}</tbody>
+          <thead>${recentHead}</thead>
+          <tbody>${recentBody}</tbody>
         </table></div>
       </div>
     </section>
     <section class="panel">
       <h2>交易行为 · 开仓、加仓、减仓、平仓</h2>
-      <p class="hint">依公开成交推算的最近 30 天动作分布与已平仓回合</p>
+      <p class="hint">${dc
+    ? `该频道近 ${days} 天模拟成交动作分布与已平仓回合`
+    : '依公开成交推算的最近 30 天动作分布与已平仓回合'}</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
         ${Object.entries(actionCounts).map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${detail ? fmtInt(v) : '—'}</dd></div>`).join('')}
         <div class="kpi"><dt>已平仓回合</dt><dd>${detail ? fmtInt(rounds.length) : '—'}</dd></div>
@@ -448,7 +578,7 @@ function viewAnalysis() {
           <td><span class="tag ${sideClass(r.side)}">${esc(r.side)}</span></td>
           <td>${fmtNum(r.entry, 4)}</td><td>${fmtNum(r.exit, 4)}</td><td>${fmtCompact(r.cost)}</td>
           <td class="${pnlClass(r.realized)}">${Number(r.realized) >= 0 ? '+' : ''}${fmtNum(r.realized)}</td></tr>`).join('')}</tbody>
-      </table></div>` : '<p class="hint">载入成交明细中…</p>'}
+      </table></div>` : `<p class="hint">${state.loadingDetail ? '载入成交明细中…' : '暂无已平仓回合'}</p>`}
     </section>
   </div>`;
 }
@@ -514,9 +644,13 @@ function syncNav(route) {
     if (a.dataset.route === key) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
+  document.querySelectorAll('.source-switch button').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.source === state.mode));
+  });
   const st = document.getElementById('data-status');
-  st.className = `chip ${state.source === 'sample' ? 'warn' : 'ok'}`;
-  st.querySelector('span').textContent = state.source === 'sample' ? '样本资料' : '公开资料';
+  const sample = state.source === 'sample' || state.source === 'dc-sample';
+  st.className = `chip ${sample ? 'warn' : 'ok'}`;
+  st.querySelector('span').textContent = sample ? '样本资料' : (isDc() ? 'DC 频道' : '公开资料');
   document.getElementById('sync-time').textContent = state.lastSync ? `同步 ${fmtTime(state.lastSync)}` : '';
 }
 
@@ -554,6 +688,23 @@ function bindEvents() {
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
+    if (btn.dataset.source) {
+      if (state.mode === btn.dataset.source) return;
+      state.mode = btn.dataset.source;
+      try { localStorage.setItem('ltrade.source', state.mode); } catch { /* ignore */ }
+      state.perf.clear();
+      state.analysisDetail = null;
+      state.analysisLead = '';
+      state.signalLead = 'all';
+      state.holdingFilter.clear();
+      state.search = '';
+      state.dcSignals = null;
+      loadCore().then(() => {
+        render();
+        if (currentRoute().path === '/analysis') loadAnalysisDetail();
+      }).catch(() => { render(); });
+      return;
+    }
     if (btn.dataset.nav) { location.hash = btn.dataset.nav; return; }
     if (btn.dataset.holding) {
       const k = btn.dataset.holding;
