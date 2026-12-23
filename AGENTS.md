@@ -49,6 +49,11 @@
    或使用 PR 合入），并**立即** `git push origin main`，确保远端 main 始终是最新。
    若期间 main 已被推进，先 fetch + rebase 到最新 main，在任务分支重跑验证后再合入。
 4. 本流程适用于本仓库的**所有**代码与文档改动，包括修改本 `AGENTS.md` 本身（须经用户确认后同样走此流程）。
+5. **机器强制（写死，不可绕过）**：仓库自带 `scripts/hooks/`，`sh scripts/install_hooks.sh` 安装后：
+   - `pre-commit` 物理拦截 `main` 及非 `dc/*` 分支上的任何 commit；
+   - `post-commit` 在每次 commit 后立即自动 `git push -u origin <当前分支>`。
+   新 clone 请先跑 `sh scripts/install_hooks.sh`（同时播种全局 `~/.git-template`，并只在本项目仓库生效）。
+   禁止使用 `--no-verify` 绕过（除非用户明确批准并记录原因）。
 
 ## 其他约定
 

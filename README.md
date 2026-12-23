@@ -33,7 +33,8 @@
 ### 运行
 
 ```bash
-node server.mjs            # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
+sh scripts/install_hooks.sh   # 新 clone 先装流程钩子（禁止 main 直接提交 + commit 后自动 push）
+node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 ```
 
 ### 与目标站的偏差（显式记录）

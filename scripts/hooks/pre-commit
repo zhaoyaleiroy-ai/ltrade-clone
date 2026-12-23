@@ -1,0 +1,23 @@
+#!/bin/sh
+# 铁律 4（机器强制）：禁止直接在 main 上 commit，代码只能在 dc/<任务名> 分支提交。
+# 流程：基于最新 main 拉 dc/<任务名> -> 在分支上改动并提交 -> 合入 main -> push。
+toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"
+[ -f "$toplevel/scripts/hooks/pre-commit" ] || exit 0
+branch="$(git symbolic-ref --short HEAD 2>/dev/null)"
+case "$branch" in
+  dc/*) exit 0 ;;
+  main)
+    echo "" >&2
+    echo "ERROR: [铁律 4] 禁止直接在 main 分支上 commit。" >&2
+    echo "正确流程: git checkout main && git pull --ff-only origin main" >&2
+    echo "          git checkout -b dc/<任务名> && 提交 -> git checkout main && git merge --ff-only <分支>" >&2
+    echo "仅在用户明确批准时可用 --no-verify 临时绕过并记录原因。" >&2
+    exit 1
+    ;;
+  *)
+    echo "" >&2
+    echo "ERROR: [铁律 4] 只能在 dc/<任务名> 任务分支上提交；当前分支: $branch" >&2
+    echo "请基于最新 main 新建分支: git switch -c dc/<任务名> main" >&2
+    exit 1
+    ;;
+esac
