@@ -65,9 +65,26 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | 登录/实盘/管理功能 | 需注册登录、绑定 Binance API | 不实现 | 超出公开只读参照边界，按 `AGENTS.md` 铁律 2 禁止绕过鉴权 |
 | 文字与字体 | 繁体中文（`lang="zh-Hant-TW"`、`PingFang TC`/`Noto Sans TC`） | 全部中文简体（`lang="zh-Hans-CN"`、`PingFang SC`/`Noto Sans SC`/`Microsoft YaHei`） | 用户明确要求「以后的字体全部使用中文简体」，按 `AGENTS.md` 铁律 5 显式覆盖；外部接口返回的带单员名称原样保留 |
 
+## 线上部署
+
+- 访问地址：<https://ltrade-clone.43-128-156-201.sslip.io/>
+  （服务器 `43.128.156.201`；`*.43-128-156-201.sslip.io` 为免费通配域名，无需自建 DNS，HTTPS 证书由 acme.sh 自动续期）
+- 架构：nginx（80 → 301 HTTPS；443 反代）→ Node 服务 `127.0.0.1:4190`，systemd 单元 `ltrade-clone`
+- 代码目录：`/opt/ltrade-clone/releases/<commit-sha>`，`current` 软链指向当前版本；**禁止在服务器上直接改代码**
+- 发版（只部署已推送的提交，见铁律 6 第 5 步）：
+  ```bash
+  ssh ubuntu@43.128.156.201 "sudo bash /opt/ltrade-clone/deploy.sh <commit-sha>"
+  ```
+  `deploy_server.sh` 会下载该提交、切换 `current`、重启服务并做健康检查；健康检查失败自动回滚上一版本。
+  脚本更新时把 `scripts/deploy_server.sh` 覆盖到 `/opt/ltrade-clone/deploy.sh`。
+- 回滚：`ln -sfn /opt/ltrade-clone/releases/<上一版本SHA> /opt/ltrade-clone/current && systemctl restart ltrade-clone`
+- 日志：`sudo journalctl -u ltrade-clone -n 100 --no-pager`；`/var/log/nginx/access.log`、`/var/log/nginx/error.log`
+- nginx：`/etc/nginx/sites-available/ltrade-clone`；证书：`/etc/nginx/ssl/ltrade-clone/`（acme.sh，webroot `/var/www/ltrade-acme`）
+
 ## 状态
 
-公开页面与展示链路已实现，按目标站页面结构、术语、配色与公开字段口径完成初版验收。
+公开页面与展示链路已实现，按目标站页面结构、术语、配色与公开字段口径完成验收，并已部署上线：
+<https://ltrade-clone.43-128-156-201.sslip.io/>
 
 ## 仓库
 
