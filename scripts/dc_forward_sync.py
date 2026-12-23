@@ -333,9 +333,10 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
     if len(points) < 2:
         points = [[day_start_ms(end_day) - 86400000, 0], [day_start_ms(end_day), round((last_eq - acc.initial_cash) / acc.initial_cash, 6)]]
 
-    priced = summary["coverage"]["trades_priced"]
-    wins = acc.stats.get("wins", 0)
-    win_rate = round(wins / priced, 4) if priced else None
+    # 胜率口径：已平仓回合中盈利回合占比（与页面「已平仓回合」明细自洽；
+    # copy_engine 的 stats["wins"] 会把部分减仓/分批离场混在一起，与明细对不上）
+    round_wins = sum(1 for r in rounds if (r.get("realized") or 0) > 0)
+    win_rate = round(round_wins / len(rounds), 4) if rounds else None
     pnl_total = round(final_equity - acc.initial_cash, 2)
     roi = round(pnl_total / acc.initial_cash, 6) if acc.initial_cash else 0.0
     gross_win = sum(r.get("pnl") or 0 for r in realized if (r.get("pnl") or 0) > 0)
@@ -358,7 +359,6 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
             "pnl": pnl_total,
             "roi": roi,
             "winRate": win_rate,
-            "winRateShrunk": summary.get("win_rate_shrunk"),
             "drawdown": round(max_dd, 6),
             "signalsCount": len(signals),
             "msgsCount": len(msgs),
