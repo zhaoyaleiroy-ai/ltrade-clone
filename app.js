@@ -136,7 +136,7 @@ async function loadPerformanceBatch() {
 function svgLine(points, opts = {}) {
   const { width = 360, height = 96, pad = 6, color = '#d2f779', fill = true } = opts;
   const arr = (points || []).filter((p) => Array.isArray(p) && Number.isFinite(Number(p[1])));
-  if (arr.length < 2) return `<span class="hint">資料不足</span>`;
+  if (arr.length < 2) return `<span class="hint">资料不足</span>`;
   const ys = arr.map((p) => Number(p[1]));
   const lo = Math.min(...ys), hi = Math.max(...ys);
   const span = hi - lo || 1;
@@ -144,7 +144,7 @@ function svgLine(points, opts = {}) {
   const y = (v) => height - pad - ((Number(v) - lo) / span) * (height - 2 * pad);
   const d = arr.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ');
   const area = fill ? `<path d="${d} L${x(arr.length - 1).toFixed(1)},${height} L${x(0).toFixed(1)},${height} Z" fill="${color}" opacity=".12"/>` : '';
-  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="權益走勢">
+  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="权益走势">
     <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="#343d32"/>
     ${area}<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
   </svg>`;
@@ -162,7 +162,7 @@ function leadCard(lead) {
     const s = String(h.side || '').toUpperCase();
     const key = `${h.symbol}:${s}`;
     return `<li><button type="button" class="pos-tag ${sideClass(s)}" data-holding="${esc(key)}"
-      aria-pressed="${state.holdingFilter.has(key)}" title="篩選同方向持倉">
+      aria-pressed="${state.holdingFilter.has(key)}" title="筛选同方向持仓">
       <span>${s === 'SHORT' ? '↓' : '↑'}</span><span>${esc(coinOf(h.symbol))}</span>
       <span class="pos-side">${s === 'SHORT' ? '空' : '多'}</span></button></li>`;
   }).join('');
@@ -175,36 +175,36 @@ function leadCard(lead) {
       <span class="lead-monogram" aria-hidden="true">${esc(monogram)}</span>
       <div>
         <div class="row" style="gap:.35rem"><h2>${esc(lead.name)}</h2>
-          ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公開</span>' : ''}</div>
+          ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公开</span>' : ''}</div>
         <p class="lead-card-id">ID ${esc(lead.id)}</p>
-        <span class="chip lead-status ok"><i class="status-dot"></i><span>${lead.error ? '同步異常' : '同步正常'}</span></span>
+        <span class="chip lead-status ok"><i class="status-dot"></i><span>${lead.error ? '同步异常' : '同步正常'}</span></span>
       </div>
     </header>
     <div>
       <div class="lead-performance">
         <dl class="lead-open">
-          <div><dt>持倉損益（USDT）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
+          <div><dt>持仓损益（USDT）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
           <div><dt>近 30 天收益率</dt><dd class="${pnlClass(roi30)}">${fmtPct(roi30)}</dd></div>
-          <div><dt>近 72 小時估算</dt><dd class="${pnlClass(est)}">${fmtPct(est)}</dd></div>
+          <div><dt>近 72 小时估算</dt><dd class="${pnlClass(est)}">${fmtPct(est)}</dd></div>
         </dl>
         ${trend}
       </div>
       <dl class="lead-stats" style="margin-block-start:.45rem">
-        <div><dt>帶單餘額（USDT）</dt><dd>${fmtCompact(lead.balance)}</dd></div>
-        <div><dt>勝率</dt><dd>${Number.isFinite(perf?.winRate) ? fmtPct(perf.winRate, 1) : '—'}</dd></div>
+        <div><dt>带单余额（USDT）</dt><dd>${fmtCompact(lead.balance)}</dd></div>
+        <div><dt>胜率</dt><dd>${Number.isFinite(perf?.winRate) ? fmtPct(perf.winRate, 1) : '—'}</dd></div>
         <div><dt>最大回撤</dt><dd class="loss">${Number.isFinite(perf?.drawdown) ? fmtPct(perf.drawdown, 1) : '—'}</dd></div>
       </dl>
       <dl class="lead-meta">
         <div><dt>同步</dt><dd>${fmtTime(lead.up)}</dd></div>
       </dl>
       <div>
-        <h3>目前持倉</h3>
-        ${holdings.length ? `<ul class="lead-symbols">${syms}</ul>` : '<p class="hint">目前空倉</p>'}
+        <h3>目前持仓</h3>
+        ${holdings.length ? `<ul class="lead-symbols">${syms}</ul>` : '<p class="hint">目前空仓</p>'}
       </div>
     </div>
     <footer class="lead-card-actions">
       <a class="lead-cta" href="#/analysis?lead=${encodeURIComponent(lead.id)}">查看分析 →</a>
-      <a class="lead-cta" href="#/signals?lead=${encodeURIComponent(lead.id)}">查看訊號 →</a>
+      <a class="lead-cta" href="#/signals?lead=${encodeURIComponent(lead.id)}">查看信号 →</a>
     </footer>
   </article>`;
 }
@@ -221,7 +221,7 @@ function signalItem(s, showLead = true) {
         ${s.action ? `<span class="tag">${esc(s.action)}</span>` : ''}
       </div>
       <div class="signal-meta">${showLead ? `${esc(s.leadName || '')} · ` : ''}${fmtTime(s.time)}
-        ${Number.isFinite(Number(s.qty)) ? ` · 數量 ${fmtNum(s.qty, 4)}` : ''}</div>
+        ${Number.isFinite(Number(s.qty)) ? ` · 数量 ${fmtNum(s.qty, 4)}` : ''}</div>
     </div>
     <div class="signal-price">${fmtNum(s.price, 4)}<div class="signal-meta">USDT</div></div>
   </div>`;
@@ -232,12 +232,12 @@ function demoLedger() {
   const points = (state.demoPoints?.accounts || [])[0]?.points || [];
   const paper = acc?.paper || {};
   return `<section class="panel ledger-card">
-    <div class="row-between"><h2>模擬帳本</h2><span class="chip">示意資料</span></div>
-    <dl class="ledger-metric"><dt>模擬權益</dt>
+    <div class="row-between"><h2>模拟账本</h2><span class="chip">示意资料</span></div>
+    <dl class="ledger-metric"><dt>模拟权益</dt>
       <dd class="${pnlClass((paper.equity || 0) - (paper.capital || 0))}">${fmtNum(paper.equity)} <small>USDT</small></dd></dl>
     <dl class="ledger-metric"><dt>起始本金</dt><dd>${fmtNum(paper.capital)}</dd></dl>
     <div>${svgLine(points.map((p) => [p[0], p[1]]), { color: '#d2f779' })}</div>
-    <p class="hint">模擬權益走勢示意 · 僅供查看</p>
+    <p class="hint">模拟权益走势示意 · 仅供查看</p>
   </section>`;
 }
 
@@ -246,35 +246,35 @@ function viewGuest() {
   return `<div class="stack" style="gap:2rem">
     <section class="landing-hero">
       <div class="hero-copy">
-        <p class="product-kicker">幣安 USDⓈ-M 永續合約跟單</p>
-        <h1><span>看懂訊號。</span><span>先用模擬跟一遍。</span></h1>
-        <p class="hero-intro">選一位帶單員，用模擬資金即時跟單。追蹤即時訊號，緊跟每一筆新訊號。</p>
+        <p class="product-kicker">币安 USDⓈ-M 永续合约跟单</p>
+        <h1><span>看懂信号。</span><span>先用模拟跟一遍。</span></h1>
+        <p class="hero-intro">选一位带单员，用模拟资金即时跟单。追踪即时信号，紧跟每一笔新信号。</p>
         <div class="row hero-actions">
-          <a class="chip on" style="padding:.65rem 1.1rem;font-size:.9rem" href="#/leaders">免費開始模擬 ↗</a>
-          <button type="button" data-nav="#/signals">查看公開訊號</button>
+          <a class="chip on" style="padding:.65rem 1.1rem;font-size:.9rem" href="#/leaders">免费开始模拟 ↗</a>
+          <button type="button" data-nav="#/signals">查看公开信号</button>
         </div>
-        <p class="hint" style="margin-block-start:.8rem">免登入・僅供查看 · 免費模擬無須付款或綁定 Binance API。</p>
+        <p class="hint" style="margin-block-start:.8rem">免登入・仅供查看 · 免费模拟无须付款或绑定 Binance API。</p>
       </div>
       ${demoLedger()}
     </section>
     <section class="panel">
-      <div class="row-between" style="margin-block-end:.8rem"><h2>最新公開訊號</h2>
-        <a href="#/signals">查看所有即時訊號 →</a></div>
-      <div class="signal-list">${signals.map((s) => signalItem(s)).join('') || '<p class="hint">正在讀取公開訊號…</p>'}</div>
+      <div class="row-between" style="margin-block-end:.8rem"><h2>最新公开信号</h2>
+        <a href="#/signals">查看所有即时信号 →</a></div>
+      <div class="signal-list">${signals.map((s) => signalItem(s)).join('') || '<p class="hint">正在读取公开信号…</p>'}</div>
     </section>
     <section class="grid-4">
-      <div class="panel feature-card"><span class="feature-icon">◉</span><h3>挑選帶單員</h3>
-        <p>查看報酬、回撤、勝率和公開成交，再選擇你想跟的策略。</p><a href="#/leaders">瀏覽帶單員 →</a></div>
-      <div class="panel feature-card"><span class="feature-icon">⇄</span><h3>跑回測，再即時模擬</h3>
-        <p>用自己的策略參數重跑歷史訊號，再用免費帳本觀察新訊號的模擬成交。</p></div>
-      <div class="panel feature-card"><span class="feature-icon">▥</span><h3>準備好再開通實盤</h3>
-        <p>完成方案與 Binance API 綁定後，由你手動啟用。跟單資金留在你自己的幣安帳戶。</p></div>
-      <div class="panel feature-card"><span class="feature-icon">≋</span><h3>用自己的規則管理進出場</h3>
-        <p>開倉價差、自訂止盈止損、移動止損與保本，依固定百分比或 ATR 波動倍數設定。</p></div>
+      <div class="panel feature-card"><span class="feature-icon">◉</span><h3>挑选带单员</h3>
+        <p>查看报酬、回撤、胜率和公开成交，再选择你想跟的策略。</p><a href="#/leaders">浏览带单员 →</a></div>
+      <div class="panel feature-card"><span class="feature-icon">⇄</span><h3>跑回测，再即时模拟</h3>
+        <p>用自己的策略参数重跑历史信号，再用免费账本观察新信号的模拟成交。</p></div>
+      <div class="panel feature-card"><span class="feature-icon">▥</span><h3>准备好再开通实盘</h3>
+        <p>完成方案与 Binance API 绑定后，由你手动启用。跟单资金留在你自己的币安账户。</p></div>
+      <div class="panel feature-card"><span class="feature-icon">≋</span><h3>用自己的规则管理进出场</h3>
+        <p>开仓价差、自订止盈止损、移动止损与保本，依固定百分比或 ATR 波动倍数设定。</p></div>
     </section>
     <section class="panel row-between">
-      <div><h2>實盤方案</h2><p class="hint">7 天首購 <s>10 USDT</s> <strong class="accent">3 USDT</strong> · 每位會員限一組享首購優惠</p></div>
-      <a href="#/plans" class="chip on" style="padding:.55rem 1rem">比較方案 →</a>
+      <div><h2>实盘方案</h2><p class="hint">7 天首购 <s>10 USDT</s> <strong class="accent">3 USDT</strong> · 每位会员限一组享首购优惠</p></div>
+      <a href="#/plans" class="chip on" style="padding:.55rem 1rem">比较方案 →</a>
     </section>
   </div>`;
 }
@@ -284,27 +284,27 @@ function viewOverview() {
   const signals = allSignals().slice(0, 10);
   const totalHoldings = leads.reduce((s, l) => s + (l.holdings?.length || 0), 0);
   return `<div class="stack" style="gap:1.25rem">
-    <header class="page-head"><h1>總覽</h1>
-      <p class="hint">公開帶單員資料、模擬帳本與最新開平倉動態 · 時間依裝置時區顯示。</p></header>
+    <header class="page-head"><h1>总览</h1>
+      <p class="hint">公开带单员资料、模拟账本与最新开平仓动态 · 时间依装置时区显示。</p></header>
     <div class="grid-3">
       ${demoLedger()}
       <section class="panel">
-        <h2>帶單員概況</h2>
+        <h2>带单员概况</h2>
         <dl class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-          <div class="kpi"><dt>收錄帶單員</dt><dd>${fmtInt(leads.length)}</dd></div>
-          <div class="kpi"><dt>目前持倉數</dt><dd>${fmtInt(totalHoldings)}</dd></div>
-          <div class="kpi"><dt>近 72 小時成交</dt><dd>${fmtInt(leads.reduce((s, l) => s + (l.recentRealized?.length || 0), 0))}</dd></div>
-          <div class="kpi"><dt>公開訊號</dt><dd>${fmtInt(allSignals().length)}</dd></div>
+          <div class="kpi"><dt>收录带单员</dt><dd>${fmtInt(leads.length)}</dd></div>
+          <div class="kpi"><dt>目前持仓数</dt><dd>${fmtInt(totalHoldings)}</dd></div>
+          <div class="kpi"><dt>近 72 小时成交</dt><dd>${fmtInt(leads.reduce((s, l) => s + (l.recentRealized?.length || 0), 0))}</dd></div>
+          <div class="kpi"><dt>公开信号</dt><dd>${fmtInt(allSignals().length)}</dd></div>
         </dl>
-        <p class="hint" style="margin-block-start:.8rem">持倉損益依目前標記價估算，未扣手續費及資金費。</p>
+        <p class="hint" style="margin-block-start:.8rem">持仓损益依目前标记价估算，未扣手续费及资金费。</p>
       </section>
       <section class="panel">
-        <div class="row-between" style="margin-block-end:.6rem"><h2>最新公開訊號</h2><a href="#/signals">全部 →</a></div>
+        <div class="row-between" style="margin-block-end:.6rem"><h2>最新公开信号</h2><a href="#/signals">全部 →</a></div>
         <div class="signal-list">${signals.slice(0, 4).map((s) => signalItem(s)).join('')}</div>
       </section>
     </div>
     <section class="panel">
-      <div class="row-between" style="margin-block-end:.8rem"><h2>帶單員速覽</h2><a href="#/leaders">前往帶單員廣場 →</a></div>
+      <div class="row-between" style="margin-block-end:.8rem"><h2>带单员速览</h2><a href="#/leaders">前往带单员广场 →</a></div>
       <div class="lead-grid">${leads.slice(0, 6).map(leadCard).join('')}</div>
     </section>
   </div>`;
@@ -330,16 +330,16 @@ function viewLeaders() {
     data-holding="${esc(f.key)}" aria-pressed="${state.holdingFilter.has(f.key)}">
     ${esc(coinOf(f.symbol))} · ${f.side === 'SHORT' ? '空' : '多'}</button>`).join('');
   return `<div class="stack">
-    <header class="page-head"><h1>帶單員廣場</h1>
-      <p class="hint">依近 72 小時估算收益率由高到低排序，資料不足或過期者列於組末。持倉損益依目前標記價估算。</p></header>
+    <header class="page-head"><h1>带单员广场</h1>
+      <p class="hint">依近 72 小时估算收益率由高到低排序，资料不足或过期者列于组末。持仓损益依目前标记价估算。</p></header>
     <div class="filter-bar">
-      <input type="search" id="lead-search" placeholder="搜尋帶單員" value="${esc(state.search)}" aria-label="搜尋帶單員">
-      <span class="hint">依目前持倉篩選（可複選）</span>
-      <button type="button" class="secondary" id="clear-filters">清除篩選</button>
+      <input type="search" id="lead-search" placeholder="搜寻带单员" value="${esc(state.search)}" aria-label="搜寻带单员">
+      <span class="hint">依目前持仓筛选（可复选）</span>
+      <button type="button" class="secondary" id="clear-filters">清除筛选</button>
     </div>
     <div class="filter-chips">${chips}</div>
-    <p class="hint">共 ${filtered.length} / ${all.length} 位帶單員</p>
-    <div class="lead-grid">${filtered.map(leadCard).join('') || '<p class="hint">沒有符合條件的帶單員。</p>'}</div>
+    <p class="hint">共 ${filtered.length} / ${all.length} 位带单员</p>
+    <div class="lead-grid">${filtered.map(leadCard).join('') || '<p class="hint">没有符合条件的带单员。</p>'}</div>
   </div>`;
 }
 
@@ -349,23 +349,23 @@ function viewSignals() {
   const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
     ${String(state.signalLead) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
   return `<div class="stack">
-    <header class="page-head"><h1>即時訊號</h1>
-      <p class="hint">接收所有收錄帶單員的新訊號 · 每 30 秒自動更新 · 時間依裝置時區顯示。</p></header>
+    <header class="page-head"><h1>即时信号</h1>
+      <p class="hint">接收所有收录带单员的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。</p></header>
     <div class="filter-bar">
-      <label class="hint" for="signal-lead">帶單員</label>
-      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>全部帶單員</option>${options}</select>
+      <label class="hint" for="signal-lead">带单员</label>
+      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>全部带单员</option>${options}</select>
       <button type="button" id="refresh-signals">重新整理</button>
-      <span class="hint">共 ${rows.length} 筆</span>
+      <span class="hint">共 ${rows.length} 笔</span>
     </div>
-    <section class="panel"><h2>最新開平倉動態</h2>
-      <div class="signal-list">${rows.slice(0, 120).map((s) => signalItem(s)).join('') || '<p class="hint">暫無訊號</p>'}</div>
+    <section class="panel"><h2>最新开平仓动态</h2>
+      <div class="signal-list">${rows.slice(0, 120).map((s) => signalItem(s)).join('') || '<p class="hint">暂无信号</p>'}</div>
     </section>
   </div>`;
 }
 
 function viewAnalysis() {
   const lead = leadById(state.analysisLead);
-  if (!lead) return `<section class="panel"><h1>帶單員分析</h1><p class="hint">目前沒有帶單員可查看。</p></section>`;
+  if (!lead) return `<section class="panel"><h1>带单员分析</h1><p class="hint">目前没有带单员可查看。</p></section>`;
   const perf = state.perf.get(String(lead.id));
   const detail = String(state.analysisDetail?.lead) === String(lead.id) ? state.analysisDetail.data : null;
   const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
@@ -373,62 +373,62 @@ function viewAnalysis() {
   const pnl = holdingsPnl(lead);
   const holdings = lead.holdings || [];
   const holdingsTable = holdings.length ? `<div class="table-wrap"><table>
-    <thead><tr><th>合約</th><th>方向</th><th>數量</th><th>開倉均價</th><th>標記價</th><th>持倉損益（USDT）</th></tr></thead>
+    <thead><tr><th>合约</th><th>方向</th><th>数量</th><th>开仓均价</th><th>标记价</th><th>持仓损益（USDT）</th></tr></thead>
     <tbody>${holdings.map((h) => {
       const dir = String(h.side).toUpperCase() === 'SHORT' ? -1 : 1;
       const hp = (Number(h.mark) - Number(h.entry)) * Number(h.qty) * dir;
       return `<tr><td class="sym">${esc(h.symbol)}</td><td><span class="tag ${sideClass(h.side)}">${esc(h.side)}</span></td>
         <td>${fmtNum(h.qty, 4)}</td><td>${fmtNum(h.entry, 4)}</td><td>${fmtNum(h.mark, 4)}</td>
         <td class="${pnlClass(hp)}">${hp >= 0 ? '+' : ''}${fmtNum(hp)}</td></tr>`;
-    }).join('')}</tbody></table></div>` : '<p class="hint">目前空倉</p>';
+    }).join('')}</tbody></table></div>` : '<p class="hint">目前空仓</p>';
   const perfPoints = perf?.points?.map((p) => [p[0], p[1] * 100]) || [];
   const realizedRows = (lead.recentRealized || []).slice(0, 20);
   const recentRows = (lead.recent || []).slice(0, 20);
   const rounds = detail?.rounds || [];
-  const actionCounts = { 開倉: 0, 加倉: 0, 減倉: 0, 平倉: 0 };
+  const actionCounts = { 开仓: 0, 加仓: 0, 减仓: 0, 平仓: 0 };
   for (const r of detail?.rows || []) if (actionCounts[r.action] != null) actionCounts[r.action]++;
   return `<div class="stack">
-    <header class="page-head"><h1>帶單員分析</h1>
-      <p class="hint">依帶單員查看持倉、成交、損益和歷史績效。時間依裝置時區顯示。</p></header>
+    <header class="page-head"><h1>带单员分析</h1>
+      <p class="hint">依带单员查看持仓、成交、损益和历史绩效。时间依装置时区显示。</p></header>
     <div class="filter-bar">
-      <label class="hint" for="analysis-lead">帶單員</label>
+      <label class="hint" for="analysis-lead">带单员</label>
       <select id="analysis-lead">${options}</select>
       <span class="hint">同步 ${fmtTime(lead.up)}</span>
-      ${state.loadingDetail ? '<span class="chip warn">讀取成交明细…</span>' : ''}
+      ${state.loadingDetail ? '<span class="chip warn">读取成交明细…</span>' : ''}
     </div>
     <section class="panel">
-      <h2>核心績效</h2>
-      <p class="hint">帶單員原始統計 · 幣安公開歷史倉位 · 近期收益率與回撤</p>
+      <h2>核心绩效</h2>
+      <p class="hint">带单员原始统计 · 币安公开历史仓位 · 近期收益率与回撤</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
         <div class="kpi"><dt>近 30 天收益率</dt><dd class="${pnlClass(perf?.roi)}">${fmtPct(perf?.roi)}</dd></div>
-        <div class="kpi"><dt>盈虧（USDT）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
-        <div class="kpi"><dt>勝率</dt><dd>${fmtPct(perf?.winRate, 1)}</dd></div>
+        <div class="kpi"><dt>盈亏（USDT）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
+        <div class="kpi"><dt>胜率</dt><dd>${fmtPct(perf?.winRate, 1)}</dd></div>
         <div class="kpi"><dt>最大回撤</dt><dd class="loss">${fmtPct(perf?.drawdown, 1)}</dd></div>
       </dl>
-      <h3>權益走勢 · %</h3>
+      <h3>权益走势 · %</h3>
       <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: (perf?.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })}</div>
     </section>
     <section class="panel">
-      <h2>依公開成交推算的持倉</h2>
-      <p class="hint">目前持倉損益合計 <strong class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)} USDT</strong></p>
+      <h2>依公开成交推算的持仓</h2>
+      <p class="hint">目前持仓损益合计 <strong class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)} USDT</strong></p>
       <div style="margin-block-start:.6rem">${holdingsTable}</div>
     </section>
     <section class="grid-2">
       <div class="panel">
-        <h2>最近已實現損益</h2>
-        <p class="hint">顯示紀錄合計 · USDT · 最多顯示 20 筆幣安公開的 USDT 合約減倉、平倉損益，未扣手續費及資金費。</p>
+        <h2>最近已实现损益</h2>
+        <p class="hint">显示纪录合计 · USDT · 最多显示 20 笔币安公开的 USDT 合约减仓、平仓损益，未扣手续费及资金费。</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
-          <thead><tr><th>時間</th><th>合約</th><th>方向</th><th>已實現損益</th></tr></thead>
+          <thead><tr><th>时间</th><th>合约</th><th>方向</th><th>已实现损益</th></tr></thead>
           <tbody>${realizedRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
             <td><span class="tag ${sideClass(r.positionSide)}">${esc(r.positionSide)}</span></td>
             <td class="${pnlClass(r.pnl)}">${Number(r.pnl) >= 0 ? '+' : ''}${fmtNum(r.pnl)}</td></tr>`).join('')}</tbody>
         </table></div>
       </div>
       <div class="panel">
-        <h2>最近成交訊號</h2>
-        <p class="hint">原因顯示公開委託類型。成交損益來自幣安公開紀錄，未扣手續費及資金費。</p>
+        <h2>最近成交信号</h2>
+        <p class="hint">原因显示公开委托类型。成交损益来自币安公开纪录，未扣手续费及资金费。</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
-          <thead><tr><th>時間</th><th>合約</th><th>買賣</th><th>價格</th><th>數量</th></tr></thead>
+          <thead><tr><th>时间</th><th>合约</th><th>买卖</th><th>价格</th><th>数量</th></tr></thead>
           <tbody>${recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
             <td><span class="tag ${sideClass(r.positionSide)}">${actionLabel(r.side)}</span></td>
             <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td></tr>`).join('')}</tbody>
@@ -436,68 +436,68 @@ function viewAnalysis() {
       </div>
     </section>
     <section class="panel">
-      <h2>交易行為 · 開倉、加倉、減倉、平倉</h2>
-      <p class="hint">依公開成交推算的最近 30 天動作分佈與已平倉回合</p>
+      <h2>交易行为 · 开仓、加仓、减仓、平仓</h2>
+      <p class="hint">依公开成交推算的最近 30 天动作分布与已平仓回合</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
         ${Object.entries(actionCounts).map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${detail ? fmtInt(v) : '—'}</dd></div>`).join('')}
-        <div class="kpi"><dt>已平倉回合</dt><dd>${detail ? fmtInt(rounds.length) : '—'}</dd></div>
+        <div class="kpi"><dt>已平仓回合</dt><dd>${detail ? fmtInt(rounds.length) : '—'}</dd></div>
       </dl>
       ${rounds.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>合約</th><th>方向</th><th>開倉</th><th>平倉</th><th>名目價值</th><th>已實現損益</th></tr></thead>
+        <thead><tr><th>合约</th><th>方向</th><th>开仓</th><th>平仓</th><th>名目价值</th><th>已实现损益</th></tr></thead>
         <tbody>${rounds.slice(0, 20).map((r) => `<tr><td class="sym">${esc(r.symbol)}</td>
           <td><span class="tag ${sideClass(r.side)}">${esc(r.side)}</span></td>
           <td>${fmtNum(r.entry, 4)}</td><td>${fmtNum(r.exit, 4)}</td><td>${fmtCompact(r.cost)}</td>
           <td class="${pnlClass(r.realized)}">${Number(r.realized) >= 0 ? '+' : ''}${fmtNum(r.realized)}</td></tr>`).join('')}</tbody>
-      </table></div>` : '<p class="hint">載入成交明細中…</p>'}
+      </table></div>` : '<p class="hint">载入成交明细中…</p>'}
     </section>
   </div>`;
 }
 
 function viewPlans() {
   return `<div class="stack">
-    <header class="page-head"><h1>訂閱與返佣</h1>
-      <p class="hint">先免費模擬，再選實盤方案。註冊後可免費跟隨一位帶單員進行即時模擬。</p></header>
+    <header class="page-head"><h1>订阅与返佣</h1>
+      <p class="hint">先免费模拟，再选实盘方案。注册后可免费跟随一位带单员进行即时模拟。</p></header>
     <div class="grid-3">
       <section class="panel stack-sm">
-        <h2>付費訂閱</h2>
-        <p class="plan-price">3 <small>USDT / 7 天首購</small></p>
-        <p class="hint">原價 10 USDT · 每位會員首次購買 7 天方案，限一組享優惠。使用 Binance Pay 付款，每組 API 跟隨一位帶單員，免帶單員分潤。</p>
-        <dl class="lead-stats"><div><dt>7 天原價</dt><dd>10 USDT</dd></div>
+        <h2>付费订阅</h2>
+        <p class="plan-price">3 <small>USDT / 7 天首购</small></p>
+        <p class="hint">原价 10 USDT · 每位会员首次购买 7 天方案，限一组享优惠。使用 Binance Pay 付款，每组 API 跟随一位带单员，免带单员分润。</p>
+        <dl class="lead-stats"><div><dt>7 天原价</dt><dd>10 USDT</dd></div>
           <div><dt>30 天</dt><dd>20 USDT</dd></div><div><dt>1 年（365 天）</dt><dd>200 USDT</dd></div></dl>
-        <a class="chip on" style="padding:.55rem 1rem;justify-self:start" href="#/leaders">前往跟單設定 →</a>
+        <a class="chip on" style="padding:.55rem 1rem;justify-self:start" href="#/leaders">前往跟单设定 →</a>
       </section>
       <section class="panel stack-sm">
-        <h2>先試用即時模擬</h2>
-        <p class="hint">無須付款或綁定 Binance API，使用模擬資金馬上開始跟單！</p>
-        <a class="chip on" style="padding:.55rem 1rem;justify-self:start" href="#/leaders">開始設定 →</a>
-        <h3 style="margin-block-start:.8rem">資金與 API 安全</h3>
-        <p class="hint">跟單資金留在你自己的幣安帳戶；訂閱費與跟單本金分開；API Key 與 Secret 以 AES-256-GCM 加密保存；只開放讀取與合約交易，並限制來源 IP。</p>
+        <h2>先试用即时模拟</h2>
+        <p class="hint">无须付款或绑定 Binance API，使用模拟资金马上开始跟单！</p>
+        <a class="chip on" style="padding:.55rem 1rem;justify-self:start" href="#/leaders">开始设定 →</a>
+        <h3 style="margin-block-start:.8rem">资金与 API 安全</h3>
+        <p class="hint">跟单资金留在你自己的币安账户；订阅费与跟单本金分开；API Key 与 Secret 以 AES-256-GCM 加密保存；只开放读取与合约交易，并限制来源 IP。</p>
       </section>
       <section class="panel stack-sm">
-        <h2>幣安返佣方案</h2>
+        <h2>币安返佣方案</h2>
         <p class="plan-price">30 <small>天首期</small></p>
-        <p class="hint">私訊管理員，提供本站會員名稱、會員 UID 與 Binance UID，待核對返佣關係後開通。每期有效成交額達標後，自動續開 30 天。</p>
-        <span class="chip">聯絡管理員 @LTrade_Admin</span>
+        <p class="hint">私讯管理员，提供本站会员名称、会员 UID 与 Binance UID，待核对返佣关系后开通。每期有效成交额达标后，自动续开 30 天。</p>
+        <span class="chip">联络管理员 @LTrade_Admin</span>
       </section>
     </div>
   </div>`;
 }
 
 const FAQ = [
-  ['從模擬到實盤，哪一步會動到真錢？', '只想練習，留在「模擬帳戶」就好。付款會扣款；綁定金鑰或開通方案都不會自動開始跟單。已付款卻無法啟用，請先聯絡管理員核對 API 組別。'],
-  ['幣安的跟單名額滿了，還能跟嗎？', '可以。只要帶單員已收錄在本站且仍有公開訊號，就能透過本站跟隨。你的成交價格與數量可能因市場條件和風控設定而不同。'],
-  ['為什麼跟單成交價會和帶單員不同？', '系統收到幣安公開訊號後才會嘗試跟單。行情變動快時，進出場價可能差得較多，部分開倉訊號也可能略過。可在帳戶設定調整「開倉價差上限」與「佇列等待」。'],
-  ['帶單員績效和參數回測有什麼差別？', '帶單員績效呈現對方在幣安的公開歷史交易。參數回測依照帳戶設定重跑過去的訊號。模擬帳戶採用設定的模擬本金，回測不會下單。'],
-  ['資金放在哪裡？API 要開哪些權限？', '跟單資金留在你自己的幣安帳戶，無須轉入 LTrade。請只開啟讀取和合約交易權限，限制來源 IP，並關閉提領與劃轉。可隨時在幣安刪除這組 API Key 來撤銷授權。實盤交易仍有虧損風險。'],
-  ['LTrade 如何保護我的 API Key 和 Secret？', 'LTrade 使用 AES-256-GCM 加密保存 API Key 與 Secret。儲存後，畫面只顯示 API Key 末四碼，不再顯示 Secret。'],
-  ['可以先試用或同時跟多位帶單員嗎？', '註冊後可免費即時模擬，無須付款或綁定 Binance API，模擬期間不會送出真實訂單。開通真實跟單後，每組 API 跟隨一位帶單員。'],
-  ['怎麼收費？需要付帶單員分潤嗎？', '每組 API 透過 Binance Pay 付款。7 天 10 USDT、30 天 20 USDT、1 年（365 天）200 USDT。每位會員首次購買 7 天方案，第一組只要 3 USDT。本站跟單免帶單員分潤，幣安交易手續費與資金費照常結算。'],
-  ['到期未續訂，持倉會怎麼處理？', '到期前 7 天會顯示提醒。到期未續，系統會暫停跟單並以市價處理系統管理的跟單部位，手動與鎖定倉位會保留。'],
+  ['从模拟到实盘，哪一步会动到真钱？', '只想练习，留在「模拟账户」就好。付款会扣款；绑定金钥或开通方案都不会自动开始跟单。已付款却无法启用，请先联络管理员核对 API 组别。'],
+  ['币安的跟单名额满了，还能跟吗？', '可以。只要带单员已收录在本站且仍有公开信号，就能透过本站跟随。你的成交价格与数量可能因市场条件和风控设定而不同。'],
+  ['为什么跟单成交价会和带单员不同？', '系统收到币安公开信号后才会尝试跟单。行情变动快时，进出场价可能差得较多，部分开仓信号也可能略过。可在账户设定调整「开仓价差上限」与「伫列等待」。'],
+  ['带单员绩效和参数回测有什么差别？', '带单员绩效呈现对方在币安的公开历史交易。参数回测依照账户设定重跑过去的信号。模拟账户采用设定的模拟本金，回测不会下单。'],
+  ['资金放在哪里？API 要开哪些权限？', '跟单资金留在你自己的币安账户，无须转入 LTrade。请只开启读取和合约交易权限，限制来源 IP，并关闭提领与划转。可随时在币安删除这组 API Key 来撤销授权。实盘交易仍有亏损风险。'],
+  ['LTrade 如何保护我的 API Key 和 Secret？', 'LTrade 使用 AES-256-GCM 加密保存 API Key 与 Secret。储存后，画面只显示 API Key 末四码，不再显示 Secret。'],
+  ['可以先试用或同时跟多位带单员吗？', '注册后可免费即时模拟，无须付款或绑定 Binance API，模拟期间不会送出真实订单。开通真实跟单后，每组 API 跟随一位带单员。'],
+  ['怎么收费？需要付带单员分润吗？', '每组 API 透过 Binance Pay 付款。7 天 10 USDT、30 天 20 USDT、1 年（365 天）200 USDT。每位会员首次购买 7 天方案，第一组只要 3 USDT。本站跟单免带单员分润，币安交易手续费与资金费照常结算。'],
+  ['到期未续订，持仓会怎么处理？', '到期前 7 天会显示提醒。到期未续，系统会暂停跟单并以市价处理系统管理的跟单部位，手动与锁定仓位会保留。'],
 ];
 
 function viewFaq() {
   return `<div class="stack">
-    <header class="page-head"><h1>常見問題</h1><p class="hint">了解公開訊號、實盤權限與方案續期。</p></header>
+    <header class="page-head"><h1>常见问题</h1><p class="hint">了解公开信号、实盘权限与方案续期。</p></header>
     ${FAQ.map(([q, a]) => `<details class="faq-item"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}
   </div>`;
 }
@@ -516,7 +516,7 @@ function syncNav(route) {
   });
   const st = document.getElementById('data-status');
   st.className = `chip ${state.source === 'sample' ? 'warn' : 'ok'}`;
-  st.querySelector('span').textContent = state.source === 'sample' ? '樣本資料' : '公開資料';
+  st.querySelector('span').textContent = state.source === 'sample' ? '样本资料' : '公开资料';
   document.getElementById('sync-time').textContent = state.lastSync ? `同步 ${fmtTime(state.lastSync)}` : '';
 }
 
@@ -597,11 +597,11 @@ async function start() {
     render();
     if (currentRoute().path === '/analysis') loadAnalysisDetail();
     setInterval(async () => {
-      try { await loadCore(); render(); } catch { /* 保留上次資料 */ }
+      try { await loadCore(); render(); } catch { /* 保留上次资料 */ }
     }, 30000);
   } catch (err) {
-    document.getElementById('main').innerHTML = `<section class="panel"><h1>載入失敗</h1>
-      <p class="hint">無法讀取公開資料：${esc(err.message || err)}</p></section>`;
+    document.getElementById('main').innerHTML = `<section class="panel"><h1>载入失败</h1>
+      <p class="hint">无法读取公开资料：${esc(err.message || err)}</p></section>`;
   }
 }
 

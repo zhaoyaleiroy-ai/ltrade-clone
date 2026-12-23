@@ -46,6 +46,7 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | 盈亏颜色 | `--good:#82d8b8`（盈利/做多绿）、`--bad:#ff9a9e`（亏损/做空红） | 完全一致 | 目标站为币安 USDⓈ-M 永续合约口径（加密市场惯例），按唯一参照基准对齐 |
 | 带单员卡片「近 72 小时估算收益率」 | 目标站自研估算 | 以 `recentRealized` 近 72h 已实现 + `holdings` 标记价浮盈 ÷ `balance` 估算 | 仅能使用公开字段，口径为独立近似实现 |
 | 登录/实盘/管理功能 | 需注册登录、绑定 Binance API | 不实现 | 超出公开只读参照边界，按 `AGENTS.md` 铁律 2 禁止绕过鉴权 |
+| 文字与字体 | 繁体中文（`lang="zh-Hant-TW"`、`PingFang TC`/`Noto Sans TC`） | 全部中文简体（`lang="zh-Hans-CN"`、`PingFang SC`/`Noto Sans SC`/`Microsoft YaHei`） | 用户明确要求「以后的字体全部使用中文简体」，按 `AGENTS.md` 铁律 5 显式覆盖；外部接口返回的带单员名称原样保留 |
 
 ## 状态
 

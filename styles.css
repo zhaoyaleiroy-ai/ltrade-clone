@@ -16,7 +16,7 @@
   --good: #82d8b8;
   --warn: #f2cd87;
   --chart-loss: #f17b83;
-  font-family: system-ui, "PingFang TC", "Noto Sans TC", sans-serif;
+  font-family: system-ui, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   color: var(--ink);
   background: var(--bg);
 }
