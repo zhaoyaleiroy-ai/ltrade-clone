@@ -68,6 +68,7 @@ class TestProdSigMapping(unittest.TestCase):
         o = self.m.prod_sig_to_sync({
             "action": "SHORT_OPEN", "kind": "option_short",
             "contract": "NVDA 12/18 150C", "underlying": "NVDA", "price": 3.2})
+        self.assertEqual(o["action"], "SHORT_OPEN")
         self.assertEqual(o["kind"], "option_short")
         self.assertEqual(o["cp"], "C")
 
@@ -116,6 +117,21 @@ class TestArchiveQuiet(unittest.TestCase):
 
     def test_missing_file_returns_zero(self):
         self.assertEqual(self.m.wait_archive_quiet("/nonexistent/archive.db", max_wait=1), 0.0)
+
+    def test_active_service_blocks_until_done(self):
+        calls = {"n": 0}
+
+        def active():
+            calls["n"] += 1
+            return calls["n"] <= 2
+
+        with tempfile.NamedTemporaryFile() as f:
+            old = time.time() - 120
+            os.utime(f.name, (old, old))
+            waited = self.m.wait_archive_quiet(
+                f.name, quiet_sec=25, max_wait=2, poll=0.05, active_fn=active)
+            self.assertGreaterEqual(waited, 0.08)
+            self.assertGreaterEqual(calls["n"], 3)
 
 
 class TestSourceInvariants(unittest.TestCase):

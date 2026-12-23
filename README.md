@@ -36,7 +36,7 @@
 
 - **同步脚本**：`scripts/dc_forward_sync.py` 只读 `dc-forwarder` 的 `config.json` 与 `data/archive.db`，按频道独立回放近 N 天（默认 30）消息并跑 `copy_engine.Account` 模拟（与 `intel.simulate` 同口径：$4000 初始、每笔 $1000、滑点 2%、`reject_syms` 生效），输出单个 JSON 数据集；不写入 `dc-forwarder` 任何文件。
   - **解析同源线上**（2026-12-24）：逐条调用 `dc-forwarder` 与实盘跟单同一个入口 `signal_copier.parse_signal`（频道独立解析器 + 频道上下文补合约 + 止损挂载），并把生产结果的 `contract` 字符串还原为模拟层字段；不再使用通用模板层 `signal_formats.parse_message`。频道上下文记忆切成**纯内存回放**（不读/不写 `data/channel_context.json`），上下文 180 分钟 TTL 按消息时间（回放时钟）而非墙钟计算。
-  - **等待归档完成**：读取前检查 `data/archive.db` 的 mtime，归档轮次仍在写（静默不足 `--archive-quiet`，默认 25s）时最多等待 `--archive-wait`（默认 150s），避免读到半截快照。
+  - **等待归档完成**：读取前检查 `dc-forwarder-intel-archive.service` 是否仍在运行、以及 `data/archive.db` 的 mtime 是否静默（`--archive-quiet`，默认 25s），未完成时最多等待 `--archive-wait`（默认 150s），避免读到半截快照。
   ```bash
   python3 scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30
   ```

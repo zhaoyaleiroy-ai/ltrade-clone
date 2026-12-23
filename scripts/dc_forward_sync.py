@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -135,6 +136,9 @@ def prod_sig_to_sync(x):
             strike = float(strike)
         except ValueError:
             strike = None
+    # 生产解析里卖方开仓是 action=OPEN + kind=option_short，模拟层/展示层分开记
+    if action == "OPEN" and kind == "option_short":
+        action = "SHORT_OPEN"
     out = {
         "action": action,
         "kind": kind or "option",
@@ -188,20 +192,40 @@ def enable_replay_context(signal_context):
     return clock
 
 
-def wait_archive_quiet(db_path, quiet_sec=25.0, max_wait=150.0, poll=5.0):
-    """等归档任务这一轮写完再读库（mtime 静默 quiet_sec 即认为完成）。
+def _archive_unit_active(unit="dc-forwarder-intel-archive.service"):
+    """归档服务是否在跑（只读查询；环境无 systemctl 时按未运行处理）。"""
+    try:
+        r = subprocess.run(["systemctl", "is-active", unit],
+                           capture_output=True, text=True, timeout=5)
+        return (r.stdout or "").strip() in ("active", "activating", "deactivating")
+    except Exception:
+        return False
+
+
+def wait_archive_quiet(db_path, quiet_sec=25.0, max_wait=150.0, poll=5.0,
+                       active_fn=None):
+    """等归档任务这一轮写完再读库（服务未运行且 mtime 静默 quiet_sec 才放行）。
 
     归档（dc-forwarder-intel-archive.service）每 10 分钟跑一轮、耗时约 2–4 分钟；
-    本同步 cron 已错峰到 :05/:15/…，但归档若变慢仍可能撞上。读半截快照会让
-    「即时信号」停留在上一轮，因此最多等 max_wait 秒，返回实际等待秒数。
+    本同步 cron 已错峰到 :05/:15/…，但归档若变慢（或比预定晚启动，定时器带
+    随机延迟）仍可能撞上。只靠 mtime 不可靠（归档多在收尾才落盘），因此同时
+    查询服务状态；最多等 max_wait 秒，返回实际等待秒数。
     """
     t0 = time.time()
     while time.time() - t0 < max_wait:
+        running = False
+        if active_fn is not None:
+            try:
+                running = bool(active_fn())
+            except Exception:
+                running = False
         try:
             age = time.time() - os.path.getmtime(db_path)
         except OSError:
-            return 0.0
-        if age >= quiet_sec:
+            if not running:
+                return round(time.time() - t0, 1)
+            age = 0.0
+        if not running and age >= quiet_sec:
             break
         time.sleep(poll)
     return round(time.time() - t0, 1)
@@ -555,7 +579,8 @@ def main():
     waited = 0.0
     if args.archive_wait > 0:
         waited = wait_archive_quiet(db_path, quiet_sec=args.archive_quiet,
-                                    max_wait=args.archive_wait)
+                                    max_wait=args.archive_wait,
+                                    active_fn=_archive_unit_active)
         if waited >= 1:
             print(f"[dc-sync] 等待归档完成 {waited}s")
 
