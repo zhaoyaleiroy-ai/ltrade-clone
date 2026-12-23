@@ -24,6 +24,8 @@ if (!CHROME) {
   console.error('FAIL: 未找到 Chrome/Chromium，可通过 CHROME_PATH 指定');
   process.exit(1);
 }
+// 可选：CHROME_EXTRA_ARGS="--host-resolver-rules=MAP <域名> <IP>"，用于本机 DNS 被代理接管时直连线上域名
+const EXTRA_FLAGS = (process.env.CHROME_EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
 
 const results = [];
 function check(name, ok, detail = '') {
@@ -133,6 +135,7 @@ function verifyRoute(route) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ltrade-verify-'));
   try {
     const res = spawnSync(CHROME, [
+      ...EXTRA_FLAGS,
       '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--enable-logging=stderr', '--log-level=0',
@@ -160,6 +163,7 @@ function verifyRoute(route) {
 async function withCdp(fn) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ltrade-cdp-'));
   const child = spawn(CHROME, [
+    ...EXTRA_FLAGS,
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1440,1000',
