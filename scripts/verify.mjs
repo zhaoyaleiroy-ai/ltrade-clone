@@ -262,6 +262,24 @@ async function checkInteractions() {
       const loaded = await waitFor(`document.querySelectorAll('.lead-card').length === ${expectedLeads} ? 'ok' : ''`);
       check(`交互 · 带单员广场初始渲染 ${expectedLeads} 张频道卡片`, loaded === 'ok');
 
+      const order = await evaluate(`(() => {
+        const vals = [...document.querySelectorAll('.lead-card')].map((c) => {
+          const dt = [...c.querySelectorAll('dt')].find((d) => d.textContent.includes('近 30 天收益率'));
+          const dd = dt?.nextElementSibling;
+          const n = parseFloat((dd?.textContent || '').replace(/[+,%\\s]/g, ''));
+          return Number.isFinite(n) ? n : null;
+        });
+        const seenNull = vals.findIndex((v) => v === null);
+        const nums = seenNull === -1 ? vals : vals.slice(0, seenNull);
+        const nullsLast = seenNull === -1 || vals.slice(seenNull).every((v) => v === null);
+        const desc = nums.every((v, i) => i === 0 || nums[i - 1] >= v);
+        return JSON.stringify({ count: vals.length, first: nums[0], last: nums[nums.length - 1], desc, nullsLast });
+      })()`);
+      const orderInfo = order ? JSON.parse(order) : null;
+      check('交互 · 带单员广场按近 30 天收益率由高到低排序',
+        Boolean(orderInfo && orderInfo.count === expectedLeads && orderInfo.desc && orderInfo.nullsLast),
+        orderInfo ? `${orderInfo.first}% → ${orderInfo.last}%` : '未取到');
+
       const name = await evaluate(`document.querySelector('.lead-card h2')?.textContent?.trim() || ''`);
       await evaluate(`(() => { const el = document.getElementById('lead-search'); el.value = ${JSON.stringify(name)};
         el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);

@@ -1,5 +1,6 @@
 // LTrade Clone — 独立实现的 Hash 路由 SPA
 // 仅读取同源代理的公开只读接口，按目标站页面的结构、术语与交互口径展示。
+import { sortLeadersByRoi } from './leader-sort.mjs';
 
 const SAMPLE = {
   '/api/snapshot': './data/sample/snapshot.json',
@@ -427,7 +428,8 @@ function viewLeaders() {
       for (const k of state.holdingFilter) if (!keys.has(k)) return false;
     }
     return true;
-  }).sort((a, b) => (estimate72hRoi(b) ?? -9) - (estimate72hRoi(a) ?? -9));
+  });
+  const sorted = sortLeadersByRoi(filtered, state.perf);
   const chips = [...filterKeys.values()].slice(0, 24).map((f) => `<button type="button"
     data-holding="${esc(f.key)}" aria-pressed="${state.holdingFilter.has(f.key)}">
     ${esc(coinOf(f.symbol))} · ${f.side === 'SHORT' ? '空' : '多'}</button>`).join('');
@@ -435,8 +437,8 @@ function viewLeaders() {
   return `<div class="stack">
     <header class="page-head"><h1>带单员广场</h1>
       <p class="hint">${isDc()
-    ? `以 DC forward 频道为带单员维度，依近 ${days} 天模拟收益率由高到低排序，资料不足或停用频道列于组末。持仓损益依模拟账本标记价估算。`
-    : '依近 72 小时估算收益率由高到低排序，资料不足或过期者列于组末。持仓损益依目前标记价估算。'}</p></header>
+    ? `以 DC forward 频道为带单员维度，依近 ${days} 天收益率由高到低排序，资料不足或停用频道列于组末。持仓损益依模拟账本标记价估算。`
+    : `依近 ${days} 天收益率由高到低排序，资料不足者列于组末。持仓损益依目前标记价估算。`}</p></header>
     <div class="filter-bar">
       <input type="search" id="lead-search" placeholder="${isDc() ? '搜索频道名称 / ID / 服务器' : '搜寻带单员'}" value="${esc(state.search)}" aria-label="${isDc() ? '搜索频道' : '搜寻带单员'}">
       <span class="hint">依目前持仓筛选（可复选）</span>
@@ -444,7 +446,7 @@ function viewLeaders() {
     </div>
     <div class="filter-chips">${chips}</div>
     <p class="hint">共 ${filtered.length} / ${all.length} ${isDc() ? '个频道' : '位带单员'}</p>
-    <div class="lead-grid">${filtered.map(leadCard).join('') || `<p class="hint">没有符合条件的${isDc() ? '频道' : '带单员'}。</p>`}</div>
+    <div class="lead-grid">${sorted.map(leadCard).join('') || `<p class="hint">没有符合条件的${isDc() ? '频道' : '带单员'}。</p>`}</div>
   </div>`;
 }
 
