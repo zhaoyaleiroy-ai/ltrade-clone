@@ -1,0 +1,331 @@
+#!/usr/bin/env node
+// 第 7 步自动化验证（铁律 6）：无头浏览器逐路由检查控制台报错 + 关键元素 + 公开接口状态。
+// 用法: node scripts/verify.mjs [baseUrl]    默认 http://127.0.0.1:4173
+// 退出码 0 = 全部通过；1 = 有失败项。证据（通过/失败明细与计数）直接打印到 stdout。
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const argBase = process.argv.slice(2).find((a) => a.startsWith('http'));
+const BASE = (argBase || process.env.VERIFY_BASE || 'http://127.0.0.1:4173').replace(/\/$/, '');
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+].filter(Boolean);
+const CHROME = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
+if (!CHROME) {
+  console.error('FAIL: 未找到 Chrome/Chromium，可通过 CHROME_PATH 指定');
+  process.exit(1);
+}
+
+const results = [];
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+}
+
+const countMatches = (html, re) => {
+  const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  return (html.match(global) || []).length;
+};
+const CONSOLE_ERROR_RE = /(ERROR:CONSOLE|Uncaught |TypeError|ReferenceError|SyntaxError)/;
+
+async function checkApis() {
+  let leadId = '';
+  try {
+    const snap = await fetch(`${BASE}/api/snapshot`);
+    const data = await snap.json();
+    leadId = String(data?.leads?.[0]?.id || '');
+  } catch { /* 下方逐个接口检查会报出具体失败 */ }
+  const endpoints = [
+    '/api/snapshot',
+    '/api/demo/overview',
+    '/api/demo/points',
+    ...(leadId ? [
+      `/api/lead-performance?lead=${leadId}`,
+      `/api/lead-trades?lead=${leadId}&days=30`,
+      `/api/lead-activity?lead=${leadId}`,
+    ] : []),
+  ];
+  check('快照含可分析的带单员 id', /^\d+$/.test(leadId), leadId || '空');
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(`${BASE}${ep}`);
+      const body = await res.json().catch(() => null);
+      check(`接口 ${ep}`, res.status === 200 && body !== null,
+        `HTTP ${res.status}, X-Data-Source=${res.headers.get('x-data-source') || '-'}`);
+    } catch (err) {
+      check(`接口 ${ep}`, false, String(err.message || err));
+    }
+  }
+}
+
+const ROUTES = [
+  {
+    hash: '#/', name: '首页',
+    asserts: (html) => [
+      ['landing-hero 区块', countMatches(html, /class="landing-hero"/) === 1],
+      ['hero 文案', html.includes('免费开始模拟')],
+      ['模拟账本', countMatches(html, /class="panel ledger-card"/) === 1],
+      ['最新公开信号有数据', countMatches(html, /class="signal-item /) >= 1],
+      ['功能卡片', countMatches(html, /class="panel feature-card"/) >= 4],
+    ],
+  },
+  {
+    hash: '#/overview', name: '总览',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>总览<\/h1>/.test(html)],
+      ['KPI 卡片', countMatches(html, /class="kpi"/) >= 4],
+      ['带单员速览卡片', countMatches(html, /class="lead-card"/) >= 1],
+    ],
+  },
+  {
+    hash: '#/leaders', name: '带单员广场',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>带单员广场<\/h1>/.test(html)],
+      ['20 位带单员卡片', countMatches(html, /class="lead-card"/) === 20],
+      ['搜索框', /id="lead-search"/.test(html)],
+      ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1],
+    ],
+  },
+  {
+    hash: '#/signals', name: '即时信号',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>即时信号<\/h1>/.test(html)],
+      ['带单员下拉', /id="signal-lead"/.test(html)],
+      ['信号列表有数据', countMatches(html, /class="signal-item /) >= 1],
+    ],
+  },
+  {
+    hash: '#/analysis', name: '带单员分析',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>带单员分析<\/h1>/.test(html)],
+      ['核心绩效', html.includes('核心绩效')],
+      ['KPI 卡片', countMatches(html, /class="kpi"/) >= 4],
+      ['绩效图表', /class="chart-box"/.test(html)],
+      ['成交明细表', /交易行为 · 开仓、加仓、减仓、平仓/.test(html)],
+    ],
+  },
+  {
+    hash: '#/plans', name: '方案',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>订阅与返佣<\/h1>/.test(html)],
+      ['方案价格', html.includes('USDT / 7 天首购')],
+    ],
+  },
+  {
+    hash: '#/faq', name: '常见问题',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>常见问题<\/h1>/.test(html)],
+      ['FAQ 条目', countMatches(html, /class="faq-item"/) >= 9],
+    ],
+  },
+];
+
+function verifyRoute(route) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ltrade-verify-'));
+  try {
+    const res = spawnSync(CHROME, [
+      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+      '--enable-logging=stderr', '--log-level=0',
+      `--user-data-dir=${profile}`,
+      '--virtual-time-budget=12000',
+      '--window-size=1440,1000',
+      '--dump-dom',
+      `${BASE}/${route.hash}`,
+    ], { encoding: 'utf8', timeout: 45000, maxBuffer: 64 * 1024 * 1024 });
+    const html = res.stdout || '';
+    const stderr = res.stderr || '';
+    const errLines = stderr.split('\n').filter((l) => CONSOLE_ERROR_RE.test(l));
+    check(`${route.name} 无控制台报错`, res.status === 0 && errLines.length === 0,
+      errLines.length ? errLines.slice(0, 2).join(' | ').trim().slice(0, 200) : `exit=${res.status}`);
+    check(`${route.name} 非空白占位`, !html.includes('载入中…'));
+    for (const [label, ok] of route.asserts(html)) {
+      check(`${route.name} · ${label}`, Boolean(ok));
+    }
+  } finally {
+    try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* ignore */ }
+  }
+}
+
+// ---- 交互级回归：通过 CDP 驱动无头浏览器真实操作（搜索 / 筛选 / 下拉 / 路由跳转） ----
+async function withCdp(fn) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ltrade-cdp-'));
+  const child = spawn(CHROME, [
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1440,1000',
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let errBuf = '';
+  const wsEndpoint = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`CDP 启动超时: ${errBuf.slice(-200)}`)), 20000);
+    child.stderr.on('data', (chunk) => {
+      errBuf += chunk;
+      const m = errBuf.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Chrome 提前退出 code=${code}`)); });
+  });
+  const ws = new WebSocket(wsEndpoint);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true });
+  });
+  let nextId = 1;
+  const pending = new Map();
+  const consoleErrors = [];
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'Runtime.exceptionThrown') consoleErrors.push(msg.params.exceptionDetails?.text || 'uncaught exception');
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') consoleErrors.push('console.error');
+  });
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  try {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    await send('Runtime.enable', {}, sessionId);
+    await send('Page.enable', {}, sessionId);
+    const evaluate = async (expression) => {
+      const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'evaluate 失败');
+      return res.result?.value;
+    };
+    const goto = (url) => send('Page.navigate', { url }, sessionId);
+    const waitFor = async (expression, timeoutMs = 15000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        try {
+          const v = await evaluate(expression);
+          if (v) return v;
+        } catch { /* 页面尚未就绪 */ }
+        await delay(120);
+      }
+      return null;
+    };
+    await fn({ evaluate, goto, waitFor, consoleErrors });
+  } finally {
+    try { ws.close(); } catch { /* ignore */ }
+    child.kill();
+    await delay(300);
+    try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* 临时目录清理失败不影响结论 */ }
+  }
+}
+
+async function checkInteractions() {
+  try {
+    await withCdp(async ({ evaluate, goto, waitFor, consoleErrors }) => {
+      // 1) 带单员广场：搜索与持仓筛选
+      await goto(`${BASE}/#/leaders`);
+      const loaded = await waitFor(`document.querySelectorAll('.lead-card').length === 20 ? 'ok' : ''`);
+      check('交互 · 带单员广场初始渲染 20 张卡片', loaded === 'ok');
+
+      const name = await evaluate(`document.querySelector('.lead-card h2')?.textContent?.trim() || ''`);
+      await evaluate(`(() => { const el = document.getElementById('lead-search'); el.value = ${JSON.stringify(name)};
+        el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      const searched = await evaluate(`(() => {
+        const cards = document.querySelectorAll('.lead-card').length;
+        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) 位带单员/);
+        return { cards, shown: m ? Number(m[1]) : -1, total: m ? Number(m[2]) : -1 };
+      })()`);
+      check('交互 · 搜索带单员按结果过滤', searched.shown === searched.cards && searched.shown >= 1 && searched.total === 20,
+        `显示 ${searched.cards} / ${searched.total}`);
+
+      await evaluate(`document.getElementById('clear-filters').click(), true`);
+      const cleared = await evaluate(`document.querySelectorAll('.lead-card').length`);
+      check('交互 · 清除筛选恢复 20 张', cleared === 20, `卡片数 ${cleared}`);
+
+      await evaluate(`document.querySelector('.filter-chips button')?.click(), true`);
+      const filtered = await evaluate(`(() => {
+        const chip = document.querySelector('.filter-chips button');
+        const cards = document.querySelectorAll('.lead-card').length;
+        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) 位带单员/);
+        return { pressed: chip?.getAttribute('aria-pressed'), cards, shown: m ? Number(m[1]) : -1 };
+      })()`);
+      check('交互 · 点击持仓方向筛选生效', filtered.pressed === 'true' && filtered.shown === filtered.cards && filtered.cards <= 20,
+        `已选=${filtered.pressed}, 显示 ${filtered.cards}`);
+
+      // 2) 即时信号：切换带单员下拉
+      await goto(`${BASE}/#/signals`);
+      const signalReady = await waitFor(`document.querySelectorAll('.signal-item').length > 0 ? 'ok' : ''`);
+      check('交互 · 即时信号加载', signalReady === 'ok');
+      const signalSwitch = await evaluate(`(async () => {
+        const before = document.querySelectorAll('.signal-item').length;
+        const sel = document.getElementById('signal-lead');
+        const opt = [...sel.options].find((o) => o.value !== 'all');
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        const text = document.querySelector('#main')?.textContent || '';
+        const m = text.match(/共 (\\d+) 笔/);
+        return { before, after: document.querySelectorAll('.signal-item').length, total: m ? Number(m[1]) : -1 };
+      })()`);
+      check('交互 · 按带单员筛选信号', signalSwitch.total >= 0 && signalSwitch.after > 0 && signalSwitch.after <= signalSwitch.before,
+        `全部 ${signalSwitch.before} → 筛选 ${signalSwitch.after}（共 ${signalSwitch.total} 笔）`);
+
+      // 3) 带单员分析：切换分析对象
+      await goto(`${BASE}/#/analysis`);
+      const analysisReady = await waitFor(`document.querySelectorAll('#main .kpi').length >= 4 ? 'ok' : ''`);
+      check('交互 · 带单员分析加载核心绩效', analysisReady === 'ok');
+      const analysisSwitch = await evaluate(`(async () => {
+        const sel = document.getElementById('analysis-lead');
+        const first = sel.value;
+        const opt = [...sel.options].find((o) => o.value !== first);
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return { changed: String(sel.value) !== String(first), hasKpi: document.querySelectorAll('#main .kpi').length >= 4 };
+      })()`);
+      await delay(800);
+      const analysisAfter = await evaluate(`({ title: document.querySelector('#main h1')?.textContent || '', kpi: document.querySelectorAll('#main .kpi').length })`);
+      check('交互 · 切换分析带单员后保持渲染', analysisSwitch.changed && analysisSwitch.hasKpi && analysisAfter.title === '带单员分析' && analysisAfter.kpi >= 4,
+        `KPI ${analysisAfter.kpi}`);
+
+      // 4) 路由跳转
+      const routed = await evaluate(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        location.hash = '#/faq'; await wait(60);
+        const faq = document.querySelector('#main h1')?.textContent || '';
+        location.hash = '#/overview'; await wait(60);
+        const overview = document.querySelector('#main h1')?.textContent || '';
+        location.hash = '#/plans'; await wait(60);
+        const plans = document.querySelector('#main h1')?.textContent || '';
+        return { faq, overview, plans };
+      })()`);
+      check('交互 · Hash 路由切换正确', routed.faq === '常见问题' && routed.overview === '总览' && routed.plans === '订阅与返佣',
+        `${routed.faq} / ${routed.overview} / ${routed.plans}`);
+
+      check('交互 · 全程无控制台错误', consoleErrors.length === 0, consoleErrors.slice(0, 2).join(' | ') || '0');
+    });
+  } catch (err) {
+    check('交互 · CDP 运行', false, String(err.message || err).slice(0, 160));
+  }
+}
+
+console.log(`自动化验证目标: ${BASE}`);
+await checkApis();
+for (const route of ROUTES) verifyRoute(route);
+await checkInteractions();
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n结果: ${results.length - failed.length}/${results.length} 通过，${failed.length} 失败`);
+if (failed.length) {
+  for (const f of failed) console.log(`  - ${f.name}${f.detail ? ` (${f.detail})` : ''}`);
+  process.exit(1);
+}

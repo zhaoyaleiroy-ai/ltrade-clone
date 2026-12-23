@@ -1,0 +1,19 @@
+#!/bin/sh
+# 铁律 6（机器强制）：第 3 步单元测试门禁 —— push 前自动运行 scripts/test.sh，失败直接拦截推送。
+# 提示：禁止用 --no-verify 绕过（除非用户明确批准并记录原因）。
+toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"
+[ -f "$toplevel/scripts/hooks/pre-push" ] || exit 0
+[ -f "$toplevel/scripts/test.sh" ] || exit 0
+if ! command -v node >/dev/null 2>&1; then
+  echo "WARNING: [铁律 6] 未找到 node，跳过单元测试门禁" >&2
+  exit 0
+fi
+echo "[铁律 6] pre-push 运行单元测试 (sh scripts/test.sh) ..."
+if sh "$toplevel/scripts/test.sh" >/tmp/ltrade-pre-push-test.log 2>&1; then
+  echo "[铁律 6] 单元测试通过，允许推送"
+else
+  echo "ERROR: [铁律 6] 单元测试失败，推送被拦截。详情如下，修复后再 push：" >&2
+  tail -40 /tmp/ltrade-pre-push-test.log >&2
+  exit 1
+fi
+exit 0

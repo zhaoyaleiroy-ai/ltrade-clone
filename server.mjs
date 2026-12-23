@@ -11,6 +11,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const UPSTREAM = 'https://ltrade.letsacme.net';
 const UPSTREAM_TIMEOUT_MS = 12000;
 const CACHE_TTL_MS = 20000;
+// 离线模式（LTRADE_OFFLINE=1）：不发上游请求，直接回退样本数据，供单元测试/离线演示使用
+const OFFLINE = process.env.LTRADE_OFFLINE === '1';
 
 // 只暴露公开只读接口（与 README 接口表一致）
 const PUBLIC_ENDPOINTS = new Set([
@@ -66,6 +68,7 @@ function buildUpstreamUrl(url) {
 }
 
 async function fetchUpstream(target) {
+  if (OFFLINE) throw new Error('offline mode');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), UPSTREAM_TIMEOUT_MS);
   try {
@@ -93,14 +96,13 @@ async function getPublicData(reqUrl) {
     return { body: hit.body, source: 'upstream-cache' };
   }
   if (inflight.has(key)) {
-    const body = await inflight.get(key);
-    return { body, source: 'upstream' };
+    return await inflight.get(key);
   }
   const task = (async () => {
     try {
       const body = await fetchUpstream(target);
       cache.set(key, { body, at: Date.now() });
-      return body;
+      return { body, source: 'upstream' };
     } catch (err) {
       // 公开接口不可达时回退到随仓库保存的样本数据，保证界面可离线演示
       const file = SAMPLE_FILES[reqUrl.pathname];
@@ -108,7 +110,7 @@ async function getPublicData(reqUrl) {
         try {
           const body = await fs.readFile(path.join(ROOT, 'data', 'sample', file), 'utf8');
           console.warn(`[api] fallback sample for ${reqUrl.pathname}: ${err.message}`);
-          return body;
+          return { body, source: 'sample' };
         } catch {}
       }
       throw err;
@@ -117,7 +119,7 @@ async function getPublicData(reqUrl) {
     }
   })();
   inflight.set(key, task);
-  return { body: await task, source: 'upstream' };
+  return await task;
 }
 
 async function serveStatic(reqUrl, res) {
@@ -177,5 +179,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`ltrade-clone running at http://${HOST}:${PORT}`);
+  const addr = server.address();
+  const port = addr && typeof addr === 'object' ? addr.port : PORT;
+  console.log(`ltrade-clone running at http://${HOST}:${port}`);
 });
