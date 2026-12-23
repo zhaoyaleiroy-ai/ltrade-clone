@@ -14,6 +14,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -30,6 +31,10 @@ def parse_args():
     p.add_argument("--signals-per-lead", type=int, default=500, help="每个频道最多保留信号数（0=不限）")
     p.add_argument("--trades-per-lead", type=int, default=300, help="每个频道最多保留成交记录数（0=不限）")
     p.add_argument("--rounds-per-lead", type=int, default=80, help="每个频道最多保留已平仓回合数（0=不限）")
+    p.add_argument("--archive-quiet", type=float, default=25.0,
+                   help="归档库 mtime 静默多少秒视为本轮归档完成（默认 25）")
+    p.add_argument("--archive-wait", type=float, default=150.0,
+                   help="等待归档完成的最长秒数（默认 150；0=不等待）")
     return p.parse_args()
 
 
@@ -83,8 +88,133 @@ def contract_label(sig):
     return " ".join(parts)
 
 
-def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
-    """按 dc-forwarder intel.simulate 同口径逐条处理消息，并保留信号与账户流水。"""
+_OPT_TAIL_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([CP])$", re.I)
+
+
+def prod_sig_to_sync(x):
+    """把生产解析结果映射回本脚本模拟层字段。
+
+    生产解析（dc-forwarder signal_copier.parse_signal / 频道独立解析器 / 上下文补全）
+    产出 `contract` 字符串（`SPY 12/23 729P`、`SPX 0DTE 7300P`、正股 `STOCK:RETO`）
+    与 `underlying`，本脚本模拟层（copy_engine.Account）则按 sym/strike/cp/expiry
+    分字段定位持仓。这里把 contract 还原成结构化字段，键与 copy_engine._key 同源。
+    """
+    action = str(x.get("action") or "IGNORE").upper()
+    contract = str(x.get("contract") or "").strip()
+    kind = str(x.get("kind") or "").strip().lower()
+    sym = str(x.get("underlying") or x.get("sym") or "").strip().upper()
+    strike = x.get("strike")
+    cp = x.get("cp")
+    expiry = x.get("expiry")
+
+    if kind == "stock" or contract.upper().startswith("STOCK:"):
+        kind = "stock"
+        if not sym and ":" in contract:
+            sym = contract.split(":", 1)[1].strip().upper()
+        strike, cp, expiry = None, None, None
+    elif contract:
+        parts = contract.split()
+        if parts and not sym:
+            sym = parts[0].upper()
+        if len(parts) >= 3:
+            exp, tail = parts[1], parts[-1]
+            if exp and exp.upper() != "NA":
+                expiry = exp
+            m = _OPT_TAIL_RE.match(tail)
+            if m:
+                strike, cp = float(m.group(1)), m.group(2).upper()
+        elif len(parts) == 2:
+            m = _OPT_TAIL_RE.match(parts[-1])
+            if m:
+                strike, cp = float(m.group(1)), m.group(2).upper()
+
+    if expiry is not None and str(expiry).strip().upper() in ("", "NA"):
+        expiry = None
+    if isinstance(strike, str):
+        try:
+            strike = float(strike)
+        except ValueError:
+            strike = None
+    out = {
+        "action": action,
+        "kind": kind or "option",
+        "sym": sym,
+        "strike": strike,
+        "cp": str(cp).upper() if cp else None,
+        "expiry": expiry,
+        "price": x.get("price"),
+        "entry": x.get("entry"),
+        "profit_pct": x.get("profit_pct"),
+        "raw": x.get("raw") or "",
+        "note": x.get("note") or "",
+        "confidence": x.get("confidence"),
+        "qty_hint": x.get("qty_hint"),
+        "from_context": bool(x.get("from_context")),
+    }
+    frac = x.get("frac") or x.get("trim_frac")
+    if frac:
+        out["frac"] = frac
+    return out
+
+
+class _ReplayClock:
+    """回放时钟：让 dc-forwarder 的频道上下文 TTL 按消息时间而不是墙钟计算。"""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+
+def enable_replay_context(signal_context):
+    """把 dc-forwarder 的频道上下文记忆切成纯内存回放（保持只读 dc-forwarder）。
+
+    signal_context.post_process 在线上会把「最近一次合约」落盘到
+    dc-forwarder/data/channel_context.json；本同步脚本不得写上游任何文件，
+    这里把落盘函数替换成只更新内存，并把时间源换成回放时钟，保证：
+      * 不读线上上下文（从空状态按时间顺序重建），
+      * 不写磁盘，
+      * TTL 按消息 epoch 计算（30 天回放不会把几天前的合约当作上文）。
+    """
+    clock = _ReplayClock()
+    signal_context.time = clock
+    signal_context._CACHE = {"channels": {}}
+
+    def _mem_save(data):
+        signal_context._CACHE = data
+
+    signal_context._save = _mem_save
+    return clock
+
+
+def wait_archive_quiet(db_path, quiet_sec=25.0, max_wait=150.0, poll=5.0):
+    """等归档任务这一轮写完再读库（mtime 静默 quiet_sec 即认为完成）。
+
+    归档（dc-forwarder-intel-archive.service）每 10 分钟跑一轮、耗时约 2–4 分钟；
+    本同步 cron 已错峰到 :05/:15/…，但归档若变慢仍可能撞上。读半截快照会让
+    「即时信号」停留在上一轮，因此最多等 max_wait 秒，返回实际等待秒数。
+    """
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        try:
+            age = time.time() - os.path.getmtime(db_path)
+        except OSError:
+            return 0.0
+        if age >= quiet_sec:
+            break
+        time.sleep(poll)
+    return round(time.time() - t0, 1)
+
+
+def simulate_channel(intel, signal_copier, signal_context, clock, copy_engine,
+                     msgs, cid, name, cfg):
+    """按 dc-forwarder intel.simulate 同口径逐条处理消息，并保留信号与账户流水。
+
+    解析主体改用与线上跟单完全一致的 signal_copier.parse_signal（频道独立解析器
+    + 频道上下文补合约 + 止损挂载），而不是通用模板层 signal_formats.parse_message：
+    线上能识别的口语平仓/上下文补合约喊话，这里同样能识别并落账。
+    """
     acc = copy_engine.Account(
         cid, name,
         initial_cash=cfg["initial_cash"],
@@ -125,6 +255,8 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
     cur_day = None
     n_ignored = 0
     n_ocr_skipped = 0
+    n_parse_err = 0
+    n_context = 0
 
     for m in msgs:
         day = (m.get("timestamp") or "")[:10]
@@ -133,18 +265,35 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
         cur_day = day or cur_day
         ep = m.get("_epoch") or 0.0
         texts = intel.embed_texts(m)
-        if not any((t or "").strip() for t in texts) and not (m.get("content") or "").strip():
+        content = m.get("content") or ""
+        if not any((t or "").strip() for t in texts) and not content.strip():
             # 图片消息未接 OCR：保持与文本解析一致的可解释降级
             n_ocr_skipped += 1
             if ep:
                 equity_samples.append((int(ep * 1000), safe_equity()))
             continue
-        for sig in signal_formats.parse_message(texts, m.get("content") or "",
-                                                channel_id=cid, cn_map=True):
-            action = sig.get("action", "IGNORE")
+        # 回放时钟对齐本条消息时间：上下文记忆的 180 分钟 TTL 按消息 epoch 算
+        clock.now = ep or (ts_to_ms(m.get("timestamp")) / 1000.0)
+        parse_texts = ([content] if content.strip() else []) + list(texts)
+        try:
+            parsed = signal_copier.parse_signal(parse_texts, has_image=False,
+                                                channel_id=cid, ctx_key=cid)
+        except Exception as e:      # 单条解析异常不拖垮整轮同步，计数写日志
+            n_parse_err += 1
+            if n_parse_err <= 3:
+                print(f"[dc-sync] 解析异常 {cid} {m.get('id')}: {e}", file=sys.stderr)
+            parsed = []
+        items = parsed if isinstance(parsed, list) else [parsed]
+        for prod in items:
+            if not isinstance(prod, dict):
+                continue
+            action = str(prod.get("action") or "IGNORE").upper()
             if action == "IGNORE":
                 n_ignored += 1
                 continue
+            sig = prod_sig_to_sync(prod)
+            if sig.get("from_context") or prod.get("from_context"):
+                n_context += 1
             key = (action, sig.get("sym"), round(sig.get("price") or -1, 2))
             if any(kk == key and 0 <= ep - t <= 30 for t, kk in recent):
                 continue
@@ -367,6 +516,8 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
             "openTrades": summary["open_trades"],
             "ignoredCount": n_ignored,
             "ocrSkipped": n_ocr_skipped,
+            "parseErrors": n_parse_err,
+            "contextSignals": n_context,
             "up": max((s["time"] for s in signals), default=0),
         },
         "activity": {
@@ -390,10 +541,23 @@ def main():
     if not os.path.isdir(args.dc_root):
         print(f"ERROR: dc-forwarder 目录不存在: {args.dc_root}", file=sys.stderr)
         return 2
+    sys.dont_write_bytecode = True      # 不往 dc-forwarder 目录写 __pycache__
     sys.path.insert(0, args.dc_root)
     import intel            # noqa: E402
-    import signal_formats   # noqa: E402
+    import signal_copier    # noqa: E402  线上同源解析入口（频道独立解析器 + 上下文补全）
+    import signal_context   # noqa: E402
     import copy_engine      # noqa: E402
+
+    # 把频道上下文切成纯内存回放（不读/不写 dc-forwarder 的 channel_context.json）
+    clock = enable_replay_context(signal_context)
+
+    db_path = os.path.join(args.dc_root, "data", "archive.db")
+    waited = 0.0
+    if args.archive_wait > 0:
+        waited = wait_archive_quiet(db_path, quiet_sec=args.archive_quiet,
+                                    max_wait=args.archive_wait)
+        if waited >= 1:
+            print(f"[dc-sync] 等待归档完成 {waited}s")
 
     config = intel.load_config()
     sc = config.get("signal_copy") or {}
@@ -419,6 +583,7 @@ def main():
     points = {}
     activity = {}
     all_signals = []
+    failed = 0
 
     for ch in channels:
         cid = str(ch.get("channel_id") or "")
@@ -427,7 +592,22 @@ def main():
         ch_meta = meta.get(cid) or {}
         name = (ch.get("name") or "").strip() or (ch_meta.get("name") or "").strip() or cid
         ch_msgs = by_channel.get(cid, [])
-        res = simulate_channel(intel, signal_formats, copy_engine, ch_msgs, cid, name, cfg)
+        try:
+            res = simulate_channel(intel, signal_copier, signal_context, clock,
+                                   copy_engine, ch_msgs, cid, name, cfg)
+        except Exception as e:      # 单频道异常不影响其它频道与旧文件
+            failed += 1
+            print(f"[dc-sync] 频道 {cid}（{name}）模拟失败: {e}", file=sys.stderr)
+            leads.append({
+                "id": cid, "name": name, "initialCash": cfg["initial_cash"],
+                "balance": cfg["initial_cash"], "cash": cfg["initial_cash"],
+                "pnl": 0, "roi": 0, "winRate": None, "drawdown": 0,
+                "signalsCount": 0, "msgsCount": len(ch_msgs), "tradesCount": 0,
+                "openPositions": 0, "openTrades": 0, "ignoredCount": 0,
+                "ocrSkipped": 0, "parseErrors": 0, "contextSignals": 0, "up": 0,
+                "error": True, "errorMessage": str(e)[:200],
+            })
+            continue
         summary = res["summary"]
         summary.update({
             "guild": ch_meta.get("guild") or "",
@@ -479,7 +659,10 @@ def main():
     os.replace(tmp, args.out)
     print(f"[dc-sync] {len(leads)} channels, {len(all_signals)} signals, "
           f"{sum(len(v) for v in trades.values())} trades -> {args.out} "
-          f"({os.path.getsize(args.out)} bytes)")
+          f"({os.path.getsize(args.out)} bytes) parseErrors="
+          f"{sum((l.get('parseErrors') or 0) for l in leads)} "
+          f"contextSignals={sum((l.get('contextSignals') or 0) for l in leads)} "
+          f"failed={failed} waited={waited}s")
     return 0
 
 

@@ -35,12 +35,14 @@
 ### DC 频道数据源（每频道 = 一位带单员）
 
 - **同步脚本**：`scripts/dc_forward_sync.py` 只读 `dc-forwarder` 的 `config.json` 与 `data/archive.db`，按频道独立回放近 N 天（默认 30）消息并跑 `copy_engine.Account` 模拟（与 `intel.simulate` 同口径：$4000 初始、每笔 $1000、滑点 2%、`reject_syms` 生效），输出单个 JSON 数据集；不写入 `dc-forwarder` 任何文件。
+  - **解析同源线上**（2026-12-24）：逐条调用 `dc-forwarder` 与实盘跟单同一个入口 `signal_copier.parse_signal`（频道独立解析器 + 频道上下文补合约 + 止损挂载），并把生产结果的 `contract` 字符串还原为模拟层字段；不再使用通用模板层 `signal_formats.parse_message`。频道上下文记忆切成**纯内存回放**（不读/不写 `data/channel_context.json`），上下文 180 分钟 TTL 按消息时间（回放时钟）而非墙钟计算。
+  - **等待归档完成**：读取前检查 `data/archive.db` 的 mtime，归档轮次仍在写（静默不足 `--archive-quiet`，默认 25s）时最多等待 `--archive-wait`（默认 150s），避免读到半截快照。
   ```bash
   python3 scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30
   ```
 - **数据集内容**：频道元信息（名称、服务器 guild、启用状态）、近窗口信号事件（开仓/卖方开仓/加仓/减仓/平仓/行情更新）、持仓、成交明细、已平仓回合、已实现损益、按 UTC 日历日的收益率曲线（含最大回撤）、开加减平统计。
 - **数据源降级**：服务优先读 `DC_DATA_FILE`（默认 `/opt/ltrade-clone/shared/dc-leads.json`），不存在/不可解析时回退仓库内样本 `data/dc/leads.json`；响应头 `X-Data-Source: dc-live | dc-sample`。前端状态标签同步显示「DC 频道」或「样本资料」。
-- **定时刷新**：服务器 crontab 每 10 分钟执行 `dc_forward_sync.py` 原子替换 `shared/dc-leads.json`（脚本先写 `.tmp` 再 `os.replace`）；Node 侧按文件 mtime 缓存，无需重启服务。
+- **定时刷新**：服务器 crontab 每 10 分钟在 `:05/:15/:25/:35/:45/:55` 执行 `dc_forward_sync.py` 原子替换 `shared/dc-leads.json`（脚本先写 `.tmp` 再 `os.replace`）；错开 `dc-forwarder-intel-archive.timer`（每 10 分钟 `:00/:10/:20/...` 增量归档，约 2–4 分钟）并在读取前等待归档静默。Node 侧按文件 mtime 缓存，无需重启服务。
 - **DC 接口（与目标站 `/api/*` 同构，字段语义见 `server.mjs`）**：
 
 | 接口 | 内容 |
@@ -110,9 +112,9 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
   脚本更新时把 `scripts/deploy_server.sh` 覆盖到 `/opt/ltrade-clone/deploy.sh`。
 - 回滚：`ln -sfn /opt/ltrade-clone/releases/<上一版本SHA> /opt/ltrade-clone/current && systemctl restart ltrade-clone`
 - 日志：`sudo journalctl -u ltrade-clone -n 100 --no-pager`；`/var/log/nginx/access.log`、`/var/log/nginx/error.log`
-- DC 频道数据刷新：`/opt/ltrade-clone/shared/dc-leads.json` 由服务器 crontab 每 10 分钟执行
-  `python3 /opt/ltrade-clone/current/scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30`
-  生成（只读 `dc-forwarder` 归档，不写其任何文件）；Node 服务按 mtime 自动重载，无需重启。
+- DC 频道数据刷新：`/opt/ltrade-clone/shared/dc-leads.json` 由服务器 crontab 每 10 分钟（`:05/:15/:25/:35/:45/:55`）
+  执行 `python3 /opt/ltrade-clone/current/scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30`
+  生成（只读 `dc-forwarder` 归档，不写其任何文件；解析与线上 `signal_copier.parse_signal` 同源）；Node 服务按 mtime 自动重载，无需重启。
 - nginx：`/etc/nginx/sites-available/ltrade-clone`；证书：`/etc/nginx/ssl/ltrade-clone/`（acme.sh，webroot `/var/www/ltrade-acme`）
 
 ## 状态
