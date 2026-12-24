@@ -1,0 +1,166 @@
+// 频道开仓记录看板测试（第 3 步门禁）：
+// 覆盖长桥订单同步脚本离线自检、记录接口参数校验/账户切换、主动刷新（成功 / 冷却 / 失败）。
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SAMPLE_LEAD = '1397903375483539569'; // bi-期权-日内（样本数据含 M2/M14/M21）
+const CHILDREN = [];
+
+function startServer(extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['server.mjs'], {
+      cwd: ROOT,
+      env: {
+        ...process.env, PORT: '0', HOST: '127.0.0.1', LTRADE_OFFLINE: '1',
+        DC_DATA_FILE: path.join(ROOT, 'data', 'dc', '__missing_for_test__.json'),
+        LB_RECORDS_FILE: path.join(ROOT, 'data', 'dc', '__missing_records_for_test__.json'),
+        ...extraEnv,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`服务启动超时: ${out}`)); }, 8000);
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      const m = out.match(/running at (http:\/\/[^\s]+)/);
+      if (m) { clearTimeout(timer); resolve({ child, url: m[1] }); }
+    });
+    child.stderr.on('data', (chunk) => { out += chunk; });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`服务提前退出 code=${code}: ${out}`)); });
+    CHILDREN.push(child);
+  });
+}
+
+let base;
+before(async () => {
+  const started = await startServer();
+  base = started.url;
+});
+
+after(() => {
+  for (const c of CHILDREN) c?.kill();
+});
+
+test('长桥订单同步脚本离线自检（FIFO / 金额 / 状态 / 格式）通过', () => {
+  const py = process.env.PYTHON_BIN || 'python3';
+  const r = spawnSync(py, [path.join(ROOT, 'scripts', 'longbridge_records_sync.py'), '--self-test'], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+  assert.match(r.stdout, /\[self-test\] 13\/13 passed/);
+});
+
+test('按频道 + 账户查询开仓记录（样本源）', async () => {
+  const res = await fetch(`${base}/api/dc/channel-records?lead=${SAMPLE_LEAD}&account=M14`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-data-source'), 'dc-sample');
+  const body = await res.json();
+  assert.equal(body.channel.id, SAMPLE_LEAD);
+  assert.equal(body.channel.name, 'bi-期权-日内');
+  assert.equal(body.account, 'M14');
+  assert.deepEqual(body.accounts.map((a) => a.id), ['M2', 'M14', 'M21']);
+  assert.equal(body.rows.length, 9);
+  const first = body.rows[0];
+  for (const k of ['date', 'contract', 'openTime', 'qtyText', 'openAmount', 'avgClosePx', 'closeDetail', 'pnl', 'status']) {
+    assert.ok(k in first, `行缺少字段 ${k}`);
+  }
+  assert.equal(first.date, '2026-11-17');
+  assert.equal(first.contract, 'MSFT NA 505P');
+  assert.equal(first.openTime, '10:22:29');
+  assert.equal(first.qtyText, '$7.34 × 2张');
+  assert.equal(first.openAmount, 1468);
+  assert.equal(first.pnl, 32);
+  assert.equal(body.summary.count, 9);
+  assert.equal(body.summary.pnl, 713);
+});
+
+test('未传账户时默认首个账户（M2）', async () => {
+  const res = await fetch(`${base}/api/dc/channel-records?lead=${SAMPLE_LEAD}`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.account, 'M2');
+  assert.equal(body.rows.length, 6);
+});
+
+test('参数校验：非法 lead / 账户 / 未知频道', async () => {
+  assert.equal((await fetch(`${base}/api/dc/channel-records?lead=abc`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/channel-records`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/channel-records?lead=${SAMPLE_LEAD}&account=M99`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/channel-records?lead=999999999999999999`)).status, 404);
+});
+
+test('主动刷新接口只允许 POST；GET 返回 405', async () => {
+  const res = await fetch(`${base}/api/dc/records-refresh`);
+  assert.equal(res.status, 405);
+  assert.equal(res.headers.get('allow'), 'POST');
+});
+
+test('主动刷新：调用同步脚本并重读数据；冷却期内不重复执行；失败返回 502', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ltrade-records-'));
+  const outFile = path.join(tmp, 'lb-records.json');
+  const okScript = path.join(tmp, 'fake_sync_ok.mjs');
+  const failScript = path.join(tmp, 'fake_sync_fail.mjs');
+  const marker = path.join(tmp, 'runs.log');
+  fs.writeFileSync(okScript, `
+    import fs from 'node:fs';
+    const argv = process.argv.slice(2);
+    const i = argv.indexOf('--out');
+    const out = argv[i + 1];
+    fs.appendFileSync(${JSON.stringify(marker)}, 'ok\\n');
+    fs.writeFileSync(out, JSON.stringify({
+      generatedAt: Date.now(), generatedAtIso: new Date().toISOString(), historyDays: 90, source: 'sample',
+      accounts: [{ id: 'M2', label: 'M2', memberId: 2, aaid: '1' }],
+      channels: [{ id: '1397903375483539569', name: 'bi-期权-日内' }],
+      rows: { '1397903375483539569': { M2: [{ date: '2026-12-25', contract: 'SPY 12/24 700C', openTime: '09:30:00',
+        qtyText: '$1.00 × 1张', openAmount: 100, avgClosePx: 1.5, closeDetail: '09:31:00 1张@$1.50', pnl: 50, status: '已平' }] } },
+      errors: [], stats: { orders: 1, filled: 1, matchedOpen: 1, skippedNoFill: 0 },
+    }));
+  `);
+  fs.writeFileSync(failScript, 'console.error("模拟长桥连接失败"); process.exit(2);');
+  try {
+    const srv = await startServer({
+      LTRADE_OFFLINE: '0',
+      LB_RECORDS_FILE: outFile, LB_SYNC_PYTHON: process.execPath, LB_SYNC_SCRIPT: okScript,
+      LB_SYNC_COOLDOWN_MS: '60000',
+    });
+    const r1 = await fetch(`${srv.url}/api/dc/records-refresh`, { method: 'POST' });
+    assert.equal(r1.status, 200);
+    const b1 = await r1.json();
+    assert.equal(b1.success, true);
+    assert.equal(b1.throttled, false);
+    assert.ok(b1.generatedAt > 0);
+    const listed = fs.readFileSync(marker, 'utf8').trim().split('\n');
+    assert.equal(listed.length, 1);
+    // 刷新后 GET 能读到新数据
+    const g = await (await fetch(`${srv.url}/api/dc/channel-records?lead=${SAMPLE_LEAD}&account=M2`)).json();
+    assert.equal(g.rows.length, 1);
+    assert.equal(g.rows[0].contract, 'SPY 12/24 700C');
+    assert.equal(g.summary.pnl, 50);
+    // 冷却期内再次刷新：不再执行脚本
+    const r2 = await fetch(`${srv.url}/api/dc/records-refresh`, { method: 'POST' });
+    const b2 = await r2.json();
+    assert.equal(b2.success, true);
+    assert.equal(b2.throttled, true);
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+
+    // 失败分支
+    const failSrv = await startServer({
+      LTRADE_OFFLINE: '0',
+      LB_RECORDS_FILE: path.join(tmp, 'never.json'), LB_SYNC_PYTHON: process.execPath,
+      LB_SYNC_SCRIPT: failScript, LB_SYNC_COOLDOWN_MS: '0',
+    });
+    const rf = await fetch(`${failSrv.url}/api/dc/records-refresh`, { method: 'POST' });
+    assert.equal(rf.status, 502);
+    const bf = await rf.json();
+    assert.equal(bf.success, false);
+    assert.match(String(bf.detail), /模拟长桥连接失败/);
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

@@ -29,6 +29,12 @@ const state = {
   analysisLead: '',
   analysisDetail: null,
   loadingDetail: false,
+  recordsLead: '',
+  recordsAccount: '',
+  recordsDetail: null,
+  recordsLoading: false,
+  recordsRefreshing: false,
+  recordsNotice: '',
   lastSync: 0,
   source: 'upstream',
 };
@@ -76,6 +82,20 @@ const fmtTime = (ms) => {
 };
 const coinOf = (sym) => String(sym || '').replace(/USDT$|FDUSD$|USDC$/, '');
 const pnlClass = (v) => Number(v) > 0 ? 'gain' : Number(v) < 0 ? 'loss' : '';
+const fmtUsd = (v, d = 2) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
+  ? '—' : `$${fmtNum(v, d)}`;
+// 平均平仓价：最多 3 位小数，至少 2 位（$1.571 / $7.50 / $2.09）
+const fmtAvgPx = (v) => {
+  if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
+  const s = Number(v).toFixed(3);
+  return `$${s.endsWith('0') ? s.slice(0, -1) : s}`;
+};
+const fmtSignedUsd = (v) => {
+  const n = Number(v) || 0;
+  if (n > 0) return `+$${fmtNum(n)}`;
+  if (n < 0) return `-$${fmtNum(Math.abs(n))}`;
+  return '$0.00';
+};
 const sideClass = (s) => String(s).toLowerCase() === 'short' ? 'short' : 'long';
 const actionLabel = (a) => ({ BUY: 'Buy', SELL: 'Sell' }[a] || a || '—');
 
@@ -141,6 +161,7 @@ async function loadCore() {
     state.lastSync = Date.now();
     state.perf.clear();
     if (!state.analysisLead && snapshot.leads?.length) state.analysisLead = String(snapshot.leads[0].id);
+    if (!state.recordsLead && snapshot.leads?.length) state.recordsLead = String(snapshot.leads[0].id);
     await loadPerformanceBatch();
     return;
   }
@@ -600,6 +621,88 @@ function viewAnalysis() {
   </div>`;
 }
 
+function viewRecords() {
+  const dc = isDc();
+  if (!dc) {
+    return `<div class="stack">
+      <header class="page-head"><h1>频道开仓记录</h1>
+        <p class="hint">本看板数据来自 dc-forwarder 长桥模拟盘真实订单，仅适用于「DC 频道」数据源。</p></header>
+      <section class="panel">
+        <p class="hint">当前正在查看 LTrade 公开数据源（币安合约带单员），没有长桥模拟盘开仓记录。</p>
+        <button type="button" class="primary" data-source="dc" style="justify-self:start">切换到 DC 频道</button>
+      </section>
+    </div>`;
+  }
+  const leads = state.snapshot?.leads || [];
+  if (!state.recordsLead && leads.length) state.recordsLead = String(leads[0].id);
+  const detail = state.recordsDetail;
+  const sameTarget = detail && String(detail.lead) === String(state.recordsLead)
+    && String(detail.account || '') === String(state.recordsAccount || detail?.account || '');
+  const data = sameTarget ? (detail.data || null) : null;
+  const loadError = sameTarget ? (detail.error || '') : '';
+  const channelList = leads.length
+    ? leads.map((l) => ({ id: String(l.id), name: l.name }))
+    : (data?.channels || []);
+  const channelOptions = channelList.map((c) => `<option value="${esc(c.id)}"${String(c.id) === String(state.recordsLead) ? ' selected' : ''}>${esc(c.name || c.id)}</option>`).join('');
+  const accounts = (data?.accounts?.length ? data.accounts : [{ id: 'M2' }, { id: 'M14' }, { id: 'M21' }]);
+  const account = state.recordsAccount || data?.account || accounts[0].id;
+  const accountOptions = accounts.map((a) => `<option value="${esc(a.id)}"${String(a.id) === String(account) ? ' selected' : ''}>${esc(a.label || a.id)}</option>`).join('');
+  const rows = data?.rows || [];
+  const summary = data?.summary || null;
+  const errors = (data?.errors || []).filter(Boolean);
+  const notice = state.recordsNotice
+    ? `<span class="chip ${/失败/.test(state.recordsNotice) ? 'warn' : ''}">${esc(state.recordsNotice)}</span>` : '';
+  const rowsHtml = rows.length ? rows.map((r) => `<tr>
+      <td>${esc(r.date)}</td>
+      <td class="sym">${esc(r.contract)}</td>
+      <td>${esc(r.openTime)}</td>
+      <td>${esc(r.qtyText)}</td>
+      <td>${fmtUsd(r.openAmount)}</td>
+      <td>${fmtAvgPx(r.avgClosePx)}</td>
+      <td>${r.closeDetail ? esc(r.closeDetail) : `<span class="hint">${esc(r.status || '未平仓')}</span>`}</td>
+      <td class="${pnlClass(r.pnl)}">${fmtSignedUsd(r.pnl)}</td>
+    </tr>`).join('')
+    : `<tr><td colspan="8" class="hint">${state.recordsLoading || !data ? '读取长桥模拟盘订单中…' : '该账户在该频道暂无开仓记录'}</td></tr>`;
+  const summaryLine = summary
+    ? `共 <strong>${fmtInt(summary.count)}</strong> 笔开仓 · 已平 <strong>${fmtInt(summary.closed)}</strong> 笔 · 已实现盈亏 <strong class="${pnlClass(summary.pnl)}">${fmtSignedUsd(summary.pnl)}</strong>`
+    : '';
+  const meta = data?.generatedAt ? `数据时间 ${fmtTime(data.generatedAt)}` : '';
+  return `<div class="stack">
+    <header class="page-head"><h1>频道开仓记录</h1>
+      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径
+      （长桥订单与账本 order_id 对齐归属频道；盈亏按同账户同合约真实成交价 FIFO 配对，未扣手续费；时间均为美东 ET，按美股交易日分天）。</p></header>
+    <div class="filter-bar">
+      <label class="hint" for="records-lead">频道</label>
+      <select id="records-lead">${channelOptions}</select>
+      <label class="hint" for="records-account">账户</label>
+      <select id="records-account">${accountOptions}</select>
+      <button type="button" id="records-refresh" class="primary" ${state.recordsRefreshing ? 'disabled' : ''}>${state.recordsRefreshing ? '刷新中…' : '主动刷新'}</button>
+      ${state.recordsLoading ? '<span class="chip warn">读取中…</span>' : ''}
+      ${notice}
+      <span class="hint">${esc(meta)}</span>
+    </div>
+    ${loadError ? `<section class="panel"><p class="hint loss">读取开仓记录失败：${esc(loadError)}</p></section>` : ''}
+    <section class="panel">
+      <h2>开仓明细 · ${esc(data?.channel?.name || channelList.find((c) => String(c.id) === String(state.recordsLead))?.name || '')} · ${esc(account)}</h2>
+      ${summaryLine ? `<p class="hint" style="margin-block:.35rem">${summaryLine}</p>` : ''}
+      ${errors.length ? `<p class="hint warn">部分账户拉取异常：${esc(errors.map((e) => `${e.account || ''} ${e.error || ''}`.trim()).join('；'))}</p>` : ''}
+      <div class="table-wrap" style="margin-block-start:.6rem"><table>
+        <thead><tr>
+          <th>交易日(ET)</th>
+          <th>开了哪些仓</th>
+          <th>开仓时间(ET)</th>
+          <th>开仓张数（单张价 × 张数）</th>
+          <th>开仓金额</th>
+          <th>平均平仓价</th>
+          <th>平仓时间(ET) · 张数 @ 成交价</th>
+          <th>盈亏金额</th>
+        </tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table></div>
+    </section>
+  </div>`;
+}
+
 function viewPlans() {
   return `<div class="stack">
     <header class="page-head"><h1>订阅与返佣</h1>
@@ -681,6 +784,7 @@ function render() {
     '/leaders': viewLeaders,
     '/signals': viewSignals,
     '/analysis': viewAnalysis,
+    '/records': viewRecords,
     '/plans': viewPlans,
     '/faq': viewFaq,
   };
@@ -701,6 +805,45 @@ async function loadAnalysisDetail() {
   if (currentRoute().path === '/analysis') render();
 }
 
+// 频道开仓记录：读取长桥模拟盘真实订单 + 账本归属后的开平仓明细（支持按频道 / 账户查询）
+async function loadRecordsDetail() {
+  const lead = state.recordsLead;
+  if (!lead || !isDc()) return;
+  const account = state.recordsAccount || '';
+  state.recordsLoading = true;
+  if (currentRoute().path === '/records') render();
+  try {
+    const qs = `lead=${encodeURIComponent(lead)}${account ? `&account=${encodeURIComponent(account)}` : ''}`;
+    const data = await api(`/api/dc/channel-records?${qs}`);
+    state.recordsDetail = { lead, account: String(data.account || account || ''), data };
+    if (data.account) state.recordsAccount = String(data.account);
+  } catch (err) {
+    state.recordsDetail = { lead, account, data: null, error: String(err.message || err) };
+  }
+  state.recordsLoading = false;
+  if (currentRoute().path === '/records') render();
+}
+
+async function refreshRecords() {
+  if (state.recordsRefreshing) return;
+  state.recordsRefreshing = true;
+  state.recordsNotice = '正在向长桥拉取最新模拟盘订单…';
+  if (currentRoute().path === '/records') render();
+  try {
+    const res = await fetch('/api/dc/records-refresh', {
+      method: 'POST', headers: { Accept: 'application/json' },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.success) throw new Error(body.error || `HTTP ${res.status}`);
+    await loadRecordsDetail();
+    state.recordsNotice = body.throttled ? '刚刚已刷新，已展示最新数据' : '长桥模拟盘订单已刷新';
+  } catch (err) {
+    state.recordsNotice = `刷新失败：${err.message || err}`;
+  }
+  state.recordsRefreshing = false;
+  if (currentRoute().path === '/records') render();
+}
+
 function bindEvents() {
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
@@ -712,6 +855,10 @@ function bindEvents() {
       state.perf.clear();
       state.analysisDetail = null;
       state.analysisLead = '';
+      state.recordsDetail = null;
+      state.recordsLead = '';
+      state.recordsAccount = '';
+      state.recordsNotice = '';
       state.signalLead = 'all';
       state.holdingFilter.clear();
       state.search = '';
@@ -719,6 +866,7 @@ function bindEvents() {
       loadCore().then(() => {
         render();
         if (currentRoute().path === '/analysis') loadAnalysisDetail();
+        if (currentRoute().path === '/records') loadRecordsDetail();
       }).catch(() => { render(); });
       return;
     }
@@ -730,7 +878,8 @@ function bindEvents() {
       return;
     }
     if (btn.id === 'clear-filters') { state.search = ''; state.holdingFilter.clear(); render(); return; }
-    if (btn.id === 'refresh-signals') { loadCore().then(render).catch(() => {}); }
+    if (btn.id === 'refresh-signals') { loadCore().then(render).catch(() => {}); return; }
+    if (btn.id === 'records-refresh') { refreshRecords(); }
   });
   document.addEventListener('input', (e) => {
     if (e.target.id === 'lead-search') {
@@ -744,16 +893,33 @@ function bindEvents() {
   document.addEventListener('change', (e) => {
     if (e.target.id === 'signal-lead') { state.signalLead = e.target.value; render(); }
     if (e.target.id === 'analysis-lead') { state.analysisLead = e.target.value; loadAnalysisDetail(); }
+    if (e.target.id === 'records-lead') {
+      state.recordsLead = e.target.value;
+      state.recordsNotice = '';
+      loadRecordsDetail();
+    }
+    if (e.target.id === 'records-account') {
+      state.recordsAccount = e.target.value;
+      state.recordsNotice = '';
+      loadRecordsDetail();
+    }
   });
   window.addEventListener('hashchange', () => {
     const { path, params } = currentRoute();
     if (params.has('lead')) {
       if (path === '/analysis') state.analysisLead = params.get('lead');
       if (path === '/signals') state.signalLead = params.get('lead');
+      if (path === '/records') state.recordsLead = params.get('lead');
     }
+    if (path === '/records' && params.has('account')) state.recordsAccount = params.get('account') || '';
     render();
     if (path === '/analysis' && (!state.analysisDetail || String(state.analysisDetail.lead) !== String(state.analysisLead))) {
       loadAnalysisDetail();
+    }
+    if (path === '/records' && isDc() && (!state.recordsDetail
+        || String(state.recordsDetail.lead) !== String(state.recordsLead)
+        || String(state.recordsDetail.account || '') !== String(state.recordsAccount))) {
+      loadRecordsDetail();
     }
   });
 }
@@ -761,9 +927,15 @@ function bindEvents() {
 async function start() {
   bindEvents();
   try {
+    const initRoute = currentRoute();
+    if (initRoute.path === '/records') {
+      if (initRoute.params.has('lead')) state.recordsLead = initRoute.params.get('lead') || '';
+      if (initRoute.params.has('account')) state.recordsAccount = initRoute.params.get('account') || '';
+    }
     await loadCore();
     render();
     if (currentRoute().path === '/analysis') loadAnalysisDetail();
+    if (currentRoute().path === '/records') loadRecordsDetail();
     setInterval(async () => {
       try { await loadCore(); render(); } catch { /* 保留上次资料 */ }
     }, 30000);

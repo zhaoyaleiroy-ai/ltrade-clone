@@ -29,7 +29,7 @@
 
 - `server.mjs`：Node.js 原生 HTTP 服务，提供静态文件 + 同源公开只读接口代理（白名单、20s 缓存、请求合并、上游失败回退 `data/sample/` 样本数据、不转发任何鉴权头）；并新增 DC 频道数据源接口（读取服务器 `shared/dc-leads.json`，本地回退 `data/dc/leads.json` 样本）。
 - `index.html` / `styles.css` / `app.js`：Hash 路由 SPA，独立的深色绿黑主题与页面实现。
-- 已实现页面：`#/` 首页（落地页 + 模拟账本 + 最新公开信号）、`#/overview` 总览、`#/leaders` 带单员广场（搜索 / 持仓方向筛选 / 近 30 天收益率降序 / 卡片）、`#/signals` 即时信号（带单员筛选 / 30s 自动刷新）、`#/analysis` 带单员分析（核心绩效 / 权益曲线 / 持仓 / 已实现损益 / 成交明细 / 开加减平统计）、`#/plans` 方案、`#/faq` 常见问题。
+- 已实现页面：`#/` 首页（落地页 + 模拟账本 + 最新公开信号）、`#/overview` 总览、`#/leaders` 带单员广场（搜索 / 持仓方向筛选 / 近 30 天收益率降序 / 卡片）、`#/signals` 即时信号（带单员筛选 / 30s 自动刷新）、`#/analysis` 带单员分析（核心绩效 / 权益曲线 / 持仓 / 已实现损益 / 成交明细 / 开加减平统计）、`#/records` 频道开仓记录（长桥模拟盘真实订单，频道 × 账户筛选 / 主动刷新 / Excel 8 列表格）、`#/plans` 方案、`#/faq` 常见问题。
 - 未实现页面（目标站需登录，不在公开只读参照范围）：我的跟单、我的带单员、管理总览、会员管理、跟单监控。若要实现先问用户。
 
 ### DC 频道数据源（每频道 = 一位带单员）
@@ -53,6 +53,23 @@
 | `/api/dc/lead-activity?lead=<频道id>` | 核心统计、`points`、`actions`、曲线 |
 
 - **校验**：`lead` 必须为 1–25 位数字（否则 400）、`days` 必须为 1–365 整数（否则 400）、未知频道 404、未知 `/api/dc/*` 一律 404 `endpoint not allowed`；接口只读且不回传任何凭据。
+
+### 频道开仓记录看板（长桥模拟盘真实订单）
+
+- **页面**：`#/records`（导航「开仓记录」），按频道 × 账户（M2 / M14 / M21）展示真实开仓明细；表头与「期权跟单频道开仓明细」Excel 完全一致：`交易日(ET)`、`开了哪些仓`、`开仓时间(ET)`、`开仓张数（单张价 × 张数）`、`开仓金额`、`平均平仓价`、`平仓时间(ET) · 张数 @ 成交价`、`盈亏金额`；支持频道下拉、账户下拉与「主动刷新」按钮，深链支持 `#/records?lead=<频道id>&account=M14`。
+- **同步脚本**：`scripts/longbridge_records_sync.py`（只读）：用 dc-forwarder 的模拟盘凭据调长桥「查询订单」接口（`today_orders` + `history_orders`，默认近 90 天），与 PG `member_fills.order_id` 精确对齐归属频道，按「同账户 + 同合约」真实成交价 FIFO 配对计算平仓均价、平仓明细与盈亏（期权 ×100，正股 ×1，未扣手续费）；跳过实盘凭据与非 active 会员，单账户失败不影响其他账户（错误写入 `errors`）。输出原子替换到 `/opt/ltrade-clone/shared/lb-records.json`。
+  ```bash
+  DCF_DB_BACKEND=pg /opt/dc-forwarder/.venv/bin/python /opt/ltrade-clone/current/scripts/longbridge_records_sync.py \
+    --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/lb-records.json --days 90
+  ```
+  离线自检（不联网不连库）：`python3 scripts/longbridge_records_sync.py --self-test`（FIFO / 跨日前缀 / 部分平仓 / 正股乘数 / 未平仓 / 未归属排除，13 项）。
+- **接口**：
+  | 接口 | 内容 |
+  | --- | --- |
+  | `GET /api/dc/channel-records?lead=<频道id>&account=<M2\|M14\|M21>` | 该频道 × 账户的开仓明细 `rows`、`summary`（笔数 / 已平 / 已实现盈亏）、可选账户 `accounts`、`generatedAt`；`lead` 非数字或账户不在列表 400，未知频道 404 |
+  | `POST /api/dc/records-refresh` | 主动刷新：同步执行 `longbridge_records_sync.py` 后重读数据文件；单飞防并发（进行中 409）、成功后 10s 冷却（`throttled:true`）、脚本失败 502；仅允许 POST（GET 405） |
+- **降级**：`lb-records.json` 不存在/损坏时回退随仓库样本 `data/dc/records-sample.json`；响应头 `X-Data-Source: longbridge-live | dc-sample`；离线模式（`LTRADE_OFFLINE=1`）下刷新接口返回 502 说明，不拉起长桥脚本。
+- **定时刷新（可选）**：服务器 crontab 可加 `*/15 * * * * flock -n /tmp/ltrade-lb-records.lock env DCF_DB_BACKEND=pg /opt/dc-forwarder/.venv/bin/python /opt/ltrade-clone/current/scripts/longbridge_records_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/lb-records.json --days 90 >> /opt/ltrade-clone/shared/lb-records-sync.log 2>&1`；不配置时由页面「主动刷新」按需更新。
 - **口径与已知限制**：
   - 胜率 = 已平仓回合中盈利回合占比（与页面「已平仓回合」明细自洽）；收益率 = `(期末权益 - 初始资金) / 初始资金`，期末权益的持仓标记价带 10 倍偏离护栏（解析异常如把到期年份当权利金时回退成本价）。
   - 统计窗口为近 30 天：仅含窗口内的信号回放，窗口前已开仓、窗口内只减仓/平仓的频道（如 `kk-10k挑战`、`波段量化操作v2`）会显示 0 成交与 $4000 基准权益。
@@ -96,6 +113,7 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | DC 频道标的与口径 | 币安 USDⓈ-M 永续合约、USDT 保证金、目标站自研绩效口径 | 频道信号为美股/期权（权利金），盈亏与权益单位为 USD；按 `dc-forwarder` 模拟口径回放（$4000 起、每笔 $1000、滑点 2%、减去 `reject_syms`、30 天窗口），卡片与图表标注「频道模拟账户」 | DC 信号本身是期权/美股而非合约，只能按 `dc-forwarder` 现有模拟账本口径聚合；结构字段与目标站保持一致以便复用页面 |
 | DC 图片消息 | — | 归档中纯图片无文本消息未接 OCR，只计入 `ocrSkipped` 统计、不产生信号 | 当前归档链路未做 OCR，避免臆测图片内容 |
 | 交易行为动作时间列表 | 「交易行为」区块显示动作分布计数与已平仓回合表，逐条 `rows` 无 `opened` 字段 | 新增「成交动作明细 · 最近 20 条」表，展示开仓时间（`trades.opened` / 前端按合约回合推导）与操作时间（开仓行=开仓时间、平仓行=平仓时间、加减仓行=该次操作时间）；`rounds` 同步补 `opened`/`closed` 对齐目标站字段 | 用户明确要求在该区块列表增加开仓时间与操作时间；目标站公开接口 `rounds` 已有 `opened`/`closed`，前端兼容两种数据源 |
+| 频道开仓记录看板 | 目标站为币安合约带单员公开数据，无频道维度、无长桥模拟盘订单 | 新增 `#/records` 页面 + `/api/dc/channel-records` + `POST /api/dc/records-refresh`，按频道 × 账户展示长桥模拟盘真实开平仓明细，表头与用户 Excel 表格完全一致 | 用户 2026-12-25 明确要求在该站新增看板页面并按频道/账户筛选、主动刷新、取长桥侧模拟盘真实订单数据 |
 
 ## 线上部署
 

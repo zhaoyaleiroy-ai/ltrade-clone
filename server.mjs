@@ -3,6 +3,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,105 @@ const SAMPLE_FILES = {
 const DC_LIVE_FILE = process.env.DC_DATA_FILE || '/opt/ltrade-clone/shared/dc-leads.json';
 const DC_SAMPLE_FILE = path.join(ROOT, 'data', 'dc', 'leads.json');
 let dcCache = { file: '', mtimeMs: 0, data: null, source: '' };
+
+// 频道开仓记录看板：长桥模拟盘真实订单（scripts/longbridge_records_sync.py 产出）。
+// 页面展示数据表头与「期权跟单频道开仓明细」Excel 完全一致；数据按频道 × 账户分组。
+const LB_RECORDS_FILE = process.env.LB_RECORDS_FILE || '/opt/ltrade-clone/shared/lb-records.json';
+const LB_RECORDS_SAMPLE = path.join(ROOT, 'data', 'dc', 'records-sample.json');
+const LB_SYNC_PYTHON = process.env.LB_SYNC_PYTHON || '/opt/dc-forwarder/.venv/bin/python';
+const LB_SYNC_SCRIPT = process.env.LB_SYNC_SCRIPT || path.join(ROOT, 'scripts', 'longbridge_records_sync.py');
+const LB_DC_ROOT = process.env.LB_DC_ROOT || '/opt/dc-forwarder';
+const LB_SYNC_DAYS = Number(process.env.LB_SYNC_DAYS || 90);
+const LB_SYNC_TIMEOUT_MS = Number(process.env.LB_SYNC_TIMEOUT_MS || 120000);
+const LB_SYNC_COOLDOWN_MS = Number(process.env.LB_SYNC_COOLDOWN_MS || 10000);
+let lbCache = { file: '', mtimeMs: 0, data: null, source: '' };
+let refreshInFlight = null;
+let lastRefreshAt = 0;
+
+async function loadRecordsDataset() {
+  const candidates = [
+    { file: LB_RECORDS_FILE, source: 'longbridge-live' },
+    { file: LB_RECORDS_SAMPLE, source: 'dc-sample' },
+  ];
+  for (const { file, source } of candidates) {
+    try {
+      const st = await fs.stat(file);
+      if (lbCache.file === file && lbCache.mtimeMs === st.mtimeMs && lbCache.data) return lbCache;
+      const raw = await fs.readFile(file, 'utf8');
+      const data = JSON.parse(raw);
+      lbCache = { file, mtimeMs: st.mtimeMs, data, source };
+      return lbCache;
+    } catch { /* 尝试下一个候选文件 */ }
+  }
+  return null;
+}
+
+// 主动刷新：调用长桥订单同步脚本（只读查询模拟盘订单），完成后重读数据文件。
+function runRecordsSync() {
+  return new Promise((resolve) => {
+    if (OFFLINE) { resolve({ ok: false, detail: '离线模式不触发长桥同步' }); return; }
+    let child;
+    try {
+      child = spawn(LB_SYNC_PYTHON, [
+        LB_SYNC_SCRIPT, '--dc-root', LB_DC_ROOT, '--out', LB_RECORDS_FILE, '--days', String(LB_SYNC_DAYS),
+      ], {
+        env: { ...process.env, DCF_DB_BACKEND: 'pg', PYTHONDONTWRITEBYTECODE: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve({ ok: false, detail: String(err.message || err) });
+      return;
+    }
+    let out = '';
+    let errOut = '';
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      finish({ ok: false, detail: `同步超时（${LB_SYNC_TIMEOUT_MS} ms）` });
+    }, LB_SYNC_TIMEOUT_MS);
+    child.stdout.on('data', (d) => { out = (out + d).slice(-4000); });
+    child.stderr.on('data', (d) => { errOut = (errOut + d).slice(-2000); });
+    child.on('error', (e) => finish({ ok: false, detail: String(e.message || e) }));
+    child.on('close', (code) => finish(code === 0
+      ? { ok: true, log: out.trim().slice(-500) }
+      : { ok: false, detail: ((errOut || out).trim().slice(-500)) || `exit ${code}` }));
+  });
+}
+
+async function handleRecordsRefresh(res) {
+  const send = (status, obj) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+  if (refreshInFlight) { send(409, { success: false, error: '正在刷新中，请稍候' }); return; }
+  if (lastRefreshAt && Date.now() - lastRefreshAt < LB_SYNC_COOLDOWN_MS) {
+    const rec = await loadRecordsDataset().catch(() => null);
+    send(200, { success: true, throttled: true, generatedAt: rec?.data?.generatedAt || 0,
+      message: '刚刚已刷新，已展示最新数据' });
+    return;
+  }
+  refreshInFlight = runRecordsSync();
+  let r;
+  try { r = await refreshInFlight; } finally { refreshInFlight = null; }
+  if (!r.ok) {
+    send(502, { success: false, error: '长桥订单同步失败', detail: r.detail || '' });
+    return;
+  }
+  lastRefreshAt = Date.now();
+  lbCache = { file: '', mtimeMs: 0, data: null, source: '' };
+  const rec = await loadRecordsDataset();
+  send(200, {
+    success: true, throttled: false, generatedAt: rec?.data?.generatedAt || 0,
+    generatedAtIso: rec?.data?.generatedAtIso || '', source: rec?.source || '',
+    stats: rec?.data?.stats || {}, errors: rec?.data?.errors || [],
+  });
+}
 
 async function loadDcDataset() {
   const candidates = [DC_LIVE_FILE, DC_SAMPLE_FILE];
@@ -153,13 +253,62 @@ async function handleDc(reqUrl, res, method) {
     res.writeHead(status, headers);
     res.end(method === 'HEAD' ? undefined : JSON.stringify(obj));
   };
+  const p = reqUrl.pathname;
+  if (p === '/api/dc/channel-records') {
+    const rec = await loadRecordsDataset();
+    if (!rec) {
+      sendJson(503, { error: 'records dataset unavailable' });
+      return;
+    }
+    const rdata = rec.data;
+    const leadId = reqUrl.searchParams.get('lead') || '';
+    if (!/^\d{1,25}$/.test(leadId)) {
+      sendJson(400, { error: 'invalid lead' });
+      return;
+    }
+    const accounts = (rdata.accounts || []).map((a) => ({
+      id: String(a.id || a.label || ''), label: String(a.label || a.id || ''),
+      memberId: a.memberId, aaid: String(a.aaid || ''),
+    })).filter((a) => a.id);
+    let account = reqUrl.searchParams.get('account') || '';
+    if (!account) account = accounts[0]?.id || '';
+    if (!accounts.some((a) => a.id === account)) {
+      sendJson(400, { error: 'invalid account' });
+      return;
+    }
+    const ch = (rdata.channels || []).find((c) => String(c.id) === leadId);
+    if (!ch) {
+      sendJson(404, { error: 'channel not found' });
+      return;
+    }
+    const rows = rdata.rows?.[leadId]?.[account] || [];
+    const closed = rows.filter((r) => r.status !== '未平仓');
+    const summary = {
+      count: rows.length,
+      closed: closed.length,
+      pnl: Number(rows.reduce((s, r) => s + (Number(r.pnl) || 0), 0).toFixed(2)),
+    };
+    sendJson(200, {
+      generatedAt: rdata.generatedAt || 0,
+      generatedAtIso: rdata.generatedAtIso || '',
+      historyDays: rdata.historyDays || 0,
+      channel: { id: String(ch.id), name: ch.name },
+      account,
+      accounts,
+      channels: rdata.channels || [],
+      rows,
+      summary,
+      stats: rdata.stats || {},
+      errors: rdata.errors || [],
+    }, rec.source);
+    return;
+  }
   const dc = await loadDcDataset();
   if (!dc) {
     sendJson(503, { error: 'dc dataset unavailable' });
     return;
   }
   const { data, source } = dc;
-  const p = reqUrl.pathname;
   if (p === '/api/dc/meta') {
     sendJson(200, {
       generatedAt: data.generatedAt,
@@ -300,6 +449,20 @@ async function serveStatic(reqUrl, res) {
 
 const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, `http://${HOST}:${PORT}`);
+  if (reqUrl.pathname === '/api/dc/records-refresh') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', Allow: 'POST' })
+        .end(JSON.stringify({ error: 'method not allowed' }));
+      return;
+    }
+    try {
+      await handleRecordsRefresh(res);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify({ success: false, error: 'refresh error', detail: String(err.message || err) }));
+    }
+    return;
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { Allow: 'GET, HEAD' }).end('Method Not Allowed');
     return;

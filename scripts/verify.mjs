@@ -72,6 +72,7 @@ async function checkApis() {
       `/api/dc/lead-performance?lead=${dcLeadId}`,
       `/api/dc/lead-trades?lead=${dcLeadId}&days=30`,
       `/api/dc/lead-activity?lead=${dcLeadId}`,
+      `/api/dc/channel-records?lead=${dcLeadId}&account=M14`,
     ] : []),
   ];
   check('快照含可分析的带单员 id', /^\d+$/.test(leadId), leadId || '空');
@@ -134,6 +135,18 @@ const ROUTES = [
       ['成交明细表', /交易行为 · 开仓、加仓、减仓、平仓/.test(html)],
       ['成交动作明细含开仓时间与操作时间', html.includes('成交动作明细')
         && html.includes('<th>开仓时间</th>') && html.includes('<th>操作时间</th>')],
+    ],
+  },
+  {
+    hash: '#/records?lead=1397903375483539569', name: '频道开仓记录',
+    asserts: (html) => [
+      ['页面标题', /<h1[^>]*>频道开仓记录<\/h1>/.test(html)],
+      ['频道下拉', /id="records-lead"/.test(html)],
+      ['账户下拉', /id="records-account"/.test(html)],
+      ['主动刷新按钮', /id="records-refresh"/.test(html)],
+      ['Excel 8 列表头齐全', ['交易日(ET)', '开了哪些仓', '开仓时间(ET)', '开仓张数（单张价 × 张数）',
+        '开仓金额', '平均平仓价', '平仓时间(ET) · 张数 @ 成交价', '盈亏金额'].every((h) => html.includes(h))],
+      ['开仓明细有数据', countMatches(html, /<td class="sym">/) >= 1],
     ],
   },
   {
@@ -362,6 +375,41 @@ async function checkInteractions() {
       const analysisAfter = await evaluate(`({ title: document.querySelector('#main h1')?.textContent || '', kpi: document.querySelectorAll('#main .kpi').length })`);
       check('交互 · 切换分析带单员后保持渲染', analysisSwitch.changed && analysisSwitch.hasKpi && analysisAfter.title === '带单员分析' && analysisAfter.kpi >= 4,
         `KPI ${analysisAfter.kpi}`);
+
+      // 3b) 频道开仓记录：切换账户 + 主动刷新（真实拉取长桥模拟盘订单）
+      await goto(`${BASE}/#/records?lead=1397903375483539569`);
+      const recReady = await waitFor(`document.querySelectorAll('#main table tbody td.sym').length > 0 ? 'ok' : ''`);
+      check('交互 · 频道开仓记录加载（默认账户 M2）', recReady === 'ok');
+
+      const accSwitch = await evaluate(`(async () => {
+        const sel = document.getElementById('records-account');
+        const first = sel.value;
+        const opt = [...sel.options].find((o) => o.value !== first);
+        if (!opt) return JSON.stringify({ ok: false });
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 1500));
+        const cur = document.getElementById('records-account');
+        return JSON.stringify({
+          first, next: opt.value, selected: cur ? cur.value : '',
+          rows: document.querySelectorAll('#main table tbody td.sym').length,
+          title: document.querySelector('#main h2')?.textContent || '',
+        });
+      })()`);
+      const accInfo = accSwitch ? JSON.parse(accSwitch) : null;
+      check('交互 · 切换账户查询开仓记录', Boolean(accInfo && accInfo.selected === accInfo.next && accInfo.rows >= 1
+        && accInfo.title.includes(accInfo.next)), accInfo ? `${accInfo.first}→${accInfo.selected} 行数=${accInfo.rows}` : '失败');
+
+      await evaluate(`document.getElementById('records-refresh').click(), true`);
+      const refreshed = await waitFor(`(() => {
+        const b = document.getElementById('records-refresh');
+        const text = document.querySelector('#main')?.textContent || '';
+        if (!b || b.disabled) return '';
+        if (text.includes('已刷新')) return 'ok';
+        if (text.includes('刷新失败')) return 'fail';
+        return '';
+      })()`, 180000);
+      check('交互 · 主动刷新拉取长桥模拟盘订单', refreshed === 'ok', refreshed || '超时');
 
       // 4) 路由跳转
       const routed = await evaluate(`(async () => {
