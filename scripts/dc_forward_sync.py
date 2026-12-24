@@ -55,6 +55,30 @@ def day_start_ms(day):
     return int(dt.timestamp() * 1000)
 
 
+def attach_opened_times(records):
+    """为每条动作记录标注归属回合的首次开仓时间（毫秒，以 id(record) 为键）。
+
+    口径对齐目标站 rounds.opened：同合约按时间升序回放，OPEN/SHORT_OPEN 开启新回合，
+    CLOSE 结束回合；供前端「成交动作明细」展示开仓时间与本条操作时间。
+    """
+    opened_by_contract = {}
+    opened_ms_by_record = {}
+    for r in sorted(records, key=lambda x: ts_to_ms(x.get("ts"))):
+        raw_action = r.get("action")
+        if raw_action not in ("OPEN", "SHORT_OPEN", "TRIM", "CLOSE"):
+            continue
+        ms = ts_to_ms(r.get("ts"))
+        contract = r.get("contract") or r.get("sym") or ""
+        if raw_action in ("OPEN", "SHORT_OPEN"):
+            opened_by_contract[contract] = ms
+            opened_ms_by_record[id(r)] = ms
+        else:
+            opened_ms_by_record[id(r)] = opened_by_contract.get(contract)
+            if raw_action == "CLOSE":
+                opened_by_contract.pop(contract, None)
+    return opened_ms_by_record
+
+
 ACTION_LABELS = {
     "OPEN": "开仓",
     "SHORT_OPEN": "卖方开仓",
@@ -215,6 +239,9 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
         c = r.get("contract") or r.get("sym") or ""
         return side_by_contract.get(c, "SHORT" if "卖" in (r.get("unit") or "") else "LONG")
 
+    # 逐条动作归属回合的首次开仓时间（opened），与目标站 rounds.opened 口径一致
+    opened_ms_by_record = attach_opened_times(records)
+
     trades = []
     realized = []
     for r in records:
@@ -227,6 +254,7 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
         pnl = r.get("pnl")
         row = {
             "time": t_ms,
+            "opened": opened_ms_by_record.get(id(r)),
             "symbol": contract or r.get("sym") or "",
             "contract": contract,
             "baseSymbol": r.get("sym") or "",
@@ -270,8 +298,12 @@ def simulate_channel(intel, signal_formats, copy_engine, msgs, cid, name, cfg):
         ocost = sum(((o.get("price") or 0) * (o.get("qty") or 0)) for o in opens)
         entry = round(ocost / oqty, 4) if oqty else (opens[-1].get("price") or 0)
         last_close = max(closes, key=lambda r: ts_to_ms(r.get("ts")))
+        first_open = min(opens, key=lambda r: ts_to_ms(r.get("ts")))
+        closed_ms = ts_to_ms(last_close.get("ts"))
         rounds.append({
-            "time": ts_to_ms(last_close.get("ts")),
+            "time": closed_ms,
+            "opened": ts_to_ms(first_open.get("ts")),
+            "closed": closed_ms,
             "symbol": contract,
             "side": rec_side(opens[0]),
             "entry": entry,

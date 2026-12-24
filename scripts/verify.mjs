@@ -132,6 +132,8 @@ const ROUTES = [
       ['KPI 卡片', countMatches(html, /class="kpi"/) >= 4],
       ['绩效图表', /class="chart-box"/.test(html)],
       ['成交明细表', /交易行为 · 开仓、加仓、减仓、平仓/.test(html)],
+      ['成交动作明细含开仓时间与操作时间', html.includes('成交动作明细')
+        && html.includes('<th>开仓时间</th>') && html.includes('<th>操作时间</th>')],
     ],
   },
   {

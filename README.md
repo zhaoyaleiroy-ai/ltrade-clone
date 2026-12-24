@@ -49,7 +49,7 @@
 | `/api/dc/snapshot` | `leads[]`（每个频道一个带单员，附 `holdings`、`recent` 最近 60 条信号、`recentRealized`） |
 | `/api/dc/signals` | 全部信号事件（按时间倒序） |
 | `/api/dc/lead-performance?lead=<频道id>` | `{data:{roi,pnl,winRate,drawdown,points}}` |
-| `/api/dc/lead-trades?lead=<频道id>&days=30` | `{ready,rows,rounds,more}`（`days` 按生成时间裁剪） |
+| `/api/dc/lead-trades?lead=<频道id>&days=30` | `{ready,rows,rounds,more}`（`rows` 含 `opened` 回合首次开仓时间，`rounds` 含 `opened`/`closed`；`days` 按生成时间裁剪） |
 | `/api/dc/lead-activity?lead=<频道id>` | 核心统计、`points`、`actions`、曲线 |
 
 - **校验**：`lead` 必须为 1–25 位数字（否则 400）、`days` 必须为 1–365 整数（否则 400）、未知频道 404、未知 `/api/dc/*` 一律 404 `endpoint not allowed`；接口只读且不回传任何凭据。
@@ -95,6 +95,7 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | DC 频道数据源 | 目标站只有币安合约带单员维度，无 Discord 频道 | 右上角新增「DC 频道 / LTrade 公开」数据源切换，把用户自有 `dc-forwarder` 的每个订阅频道映射为一位带单员，复用同一套页面/字段 | 用户明确要求「一个频道即为一个带单员的维度」；默认数据源为 DC 频道，可切回目标站公开数据对照 |
 | DC 频道标的与口径 | 币安 USDⓈ-M 永续合约、USDT 保证金、目标站自研绩效口径 | 频道信号为美股/期权（权利金），盈亏与权益单位为 USD；按 `dc-forwarder` 模拟口径回放（$4000 起、每笔 $1000、滑点 2%、减去 `reject_syms`、30 天窗口），卡片与图表标注「频道模拟账户」 | DC 信号本身是期权/美股而非合约，只能按 `dc-forwarder` 现有模拟账本口径聚合；结构字段与目标站保持一致以便复用页面 |
 | DC 图片消息 | — | 归档中纯图片无文本消息未接 OCR，只计入 `ocrSkipped` 统计、不产生信号 | 当前归档链路未做 OCR，避免臆测图片内容 |
+| 交易行为动作时间列表 | 「交易行为」区块显示动作分布计数与已平仓回合表，逐条 `rows` 无 `opened` 字段 | 新增「成交动作明细 · 最近 20 条」表，展示开仓时间（`trades.opened` / 前端按合约回合推导）与操作时间（开仓行=开仓时间、平仓行=平仓时间、加减仓行=该次操作时间）；`rounds` 同步补 `opened`/`closed` 对齐目标站字段 | 用户明确要求在该区块列表增加开仓时间与操作时间；目标站公开接口 `rounds` 已有 `opened`/`closed`，前端兼容两种数据源 |
 
 ## 线上部署
 

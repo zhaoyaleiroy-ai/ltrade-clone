@@ -1,6 +1,7 @@
 // LTrade Clone — 独立实现的 Hash 路由 SPA
 // 仅读取同源代理的公开只读接口，按目标站页面的结构、术语与交互口径展示。
 import { sortLeadersByRoi } from './leader-sort.mjs';
+import { withOpenedTime, operationTimeOf } from './action-times.mjs';
 
 const SAMPLE = {
   '/api/snapshot': './data/sample/snapshot.json',
@@ -500,6 +501,7 @@ function viewAnalysis() {
   const realizedRows = (lead.recentRealized || []).slice(0, 20);
   const recentRows = (lead.recent || []).slice(0, 20);
   const rounds = detail?.rounds || [];
+  const actionRows = withOpenedTime(detail?.rows || []).slice(0, 20);
   const actionCounts = { 开仓: 0, 加仓: 0, 减仓: 0, 平仓: 0 };
   for (const r of detail?.rows || []) if (actionCounts[r.action] != null) actionCounts[r.action]++;
   const recentHead = dc ? '<tr><th>时间</th><th>合约</th><th>动作</th><th>价格</th><th>频道</th></tr>'
@@ -574,6 +576,19 @@ function viewAnalysis() {
         ${Object.entries(actionCounts).map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${detail ? fmtInt(v) : '—'}</dd></div>`).join('')}
         <div class="kpi"><dt>已平仓回合</dt><dd>${detail ? fmtInt(rounds.length) : '—'}</dd></div>
       </dl>
+      <h3>成交动作明细 · 最近 20 条</h3>
+      <p class="hint">开仓时间为该回合首次开仓时间；操作时间在开仓时展示开仓时间，在平仓时展示平仓时间，加减仓时展示该次操作时间。</p>
+      ${detail ? `<div class="table-wrap" style="margin-block-start:.6rem"><table>
+        <thead><tr><th>开仓时间</th><th>操作时间</th><th>合约</th><th>方向</th><th>动作</th><th>价格</th><th>数量</th><th>已实现损益</th></tr></thead>
+        <tbody>${actionRows.length ? actionRows.map((r) => `<tr>
+          <td>${fmtTime(r.opened)}</td><td>${fmtTime(operationTimeOf(r))}</td>
+          <td class="sym">${esc(r.contract || r.symbol)}</td>
+          <td><span class="tag ${sideClass(r.side)}">${esc(r.side)}</span></td>
+          <td>${esc(r.action)}</td>
+          <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td>
+          <td class="${pnlClass(r.realized)}">${Number(r.realized) > 0 ? '+' : ''}${fmtNum(r.realized)}</td>
+        </tr>`).join('') : '<tr><td colspan="8" class="hint">暂无成交动作</td></tr>'}</tbody>
+      </table></div>` : `<p class="hint">${state.loadingDetail ? '载入成交明细中…' : '暂无成交动作'}</p>`}
       ${rounds.length ? `<div class="table-wrap"><table>
         <thead><tr><th>合约</th><th>方向</th><th>开仓</th><th>平仓</th><th>名目价值</th><th>已实现损益</th></tr></thead>
         <tbody>${rounds.slice(0, 20).map((r) => `<tr><td class="sym">${esc(r.symbol)}</td>
