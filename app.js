@@ -27,6 +27,7 @@ const state = {
   account: initialAccount, // 最外层账户维度：分析 / 开仓记录 / 即时信号 共用
   accountTrades: null,
   accountTradesLoading: false,
+  accountLeaders: null, // 带单员广场（DC 模式）：所选账户 × 频道的长桥真实订单绩效
   demoOverview: null,
   demoPoints: null,
   perf: new Map(),
@@ -184,11 +185,13 @@ async function loadCore() {
     state.perf.clear();
     if (!state.analysisLead && snapshot.leads?.length) state.analysisLead = String(snapshot.leads[0].id);
     if (!state.recordsLead && snapshot.leads?.length) state.recordsLead = String(snapshot.leads[0].id);
-    await loadPerformanceBatch();
+    await Promise.all([loadPerformanceBatch(), loadAccountLeaders()]);
     return;
   }
   state.dcSignals = null;
   state.accounts = [];
+  state.accountLeaders = null;
+  state.accountTrades = null;
   const [snapshot, demoOverview, demoPoints] = await Promise.all([
     api('/api/snapshot'), api('/api/demo/overview'), api('/api/demo/points'),
   ]);
@@ -478,7 +481,130 @@ function viewOverview() {
   </div>`;
 }
 
+// 合约简称：取标的与行权方向（如 SHOP 1/8 185C -> SHOP 185C）
+const shortContract = (c) => {
+  const parts = String(c || '').trim().split(/\s+/).filter(Boolean);
+  return parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1]}` : (parts[0] || '—');
+};
+
+// 带单员广场卡片（DC 模式）：所选长桥模拟盘账户 × 频道真实订单口径（与带单员分析同源）
+function realLeadCard(lead) {
+  const days = lead.days || 30;
+  const historyDays = lead.historyDays || 90;
+  const pnl = (lead.holdings || []).reduce((sum, h) => sum + Number(h.pnl || 0), 0);
+  const roi = lead.enabled === false ? null : lead.roi;
+  const tone = (roi ?? 0) > 0 ? 'ok' : '';
+  const monogram = Array.from(lead.name || '?')[0] || '?';
+  const holdings = lead.holdings || [];
+  const syms = holdings.map((h) => {
+    const s = String(h.side || '').toUpperCase();
+    const key = `${h.symbol}:${s}`;
+    const label = shortContract(h.contract || h.symbol);
+    return `<li><button type="button" class="pos-tag ${sideClass(s)}" data-holding="${esc(key)}"
+      aria-pressed="${state.holdingFilter.has(key)}" title="${esc(h.contract || h.symbol)}">
+      <span>${s === 'SHORT' ? '↓' : '↑'}</span><span>${esc(label)}</span>
+      <span class="pos-side">${s === 'SHORT' ? '空' : '多'}</span></button></li>`;
+  }).join('');
+  const pts = (lead.points || []).map((p) => [p[0], p[1] * 100]);
+  const trend = pts.length >= 2
+    ? `<figure class="lead-trend">${svgLine(pts, { color: (roi ?? lead.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83' })}
+        <figcaption>近 ${days} 天收益率走势</figcaption></figure>`
+    : '';
+  const hasData = Number(lead.trades) > 0;
+  const hasWin = hasData && lead.winRate !== null && lead.winRate !== undefined && Number.isFinite(Number(lead.winRate));
+  const hasDd = hasData && lead.drawdown !== null && lead.drawdown !== undefined && Number.isFinite(Number(lead.drawdown));
+  const dd = Number(lead.drawdown);
+  return `<article class="lead-card" data-tone="${tone}">
+    <header>
+      <span class="lead-monogram" aria-hidden="true">${esc(monogram)}</span>
+      <div>
+        <div class="row" style="gap:.35rem"><h2>${esc(lead.name)}</h2>
+          ${lead.guild ? `<span class="chip">${esc(lead.guild)}</span>` : ''}
+          ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公开</span>' : ''}</div>
+        <p class="lead-card-id">频道 ${esc(lead.id)}</p>
+        <span class="chip lead-status ok"><i class="status-dot"></i><span>${lead.enabled === false ? '未启用' : '信号同步'}</span></span>
+      </div>
+    </header>
+    <div>
+      <div class="lead-performance">
+        <dl class="lead-open">
+          <div><dt>持仓损益（USD）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
+          <div><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(roi)}">${fmtPct(roi)}</dd></div>
+          <div><dt>近 ${historyDays} 天累计盈亏（USD）</dt><dd class="${pnlClass(lead.pnl)}">${hasData ? `${Number(lead.pnl) >= 0 ? '+' : ''}${fmtNum(lead.pnl)}` : '—'}</dd></div>
+        </dl>
+        ${trend}
+      </div>
+      <dl class="lead-stats" style="margin-block-start:.45rem">
+        <div><dt>累计开仓成本（USD）</dt><dd>${hasData ? fmtNum(lead.invested) : '—'}</dd></div>
+        <div><dt>胜率</dt><dd>${hasWin ? fmtPct(lead.winRate, 1) : '—'}</dd></div>
+        <div><dt>最大回撤</dt><dd class="loss">${hasDd ? (dd < 0 ? fmtPct(dd, 1) : '0.00%') : '—'}</dd></div>
+      </dl>
+      <dl class="lead-meta">
+        <div><dt>成交</dt><dd>${hasData ? `${fmtInt(lead.trades)} 笔` : '—'}</dd></div>
+        <div><dt>已平仓回合</dt><dd>${hasData ? `${fmtInt(lead.rounds)} 笔` : '—'}</dd></div>
+        <div><dt>最新成交</dt><dd>${hasData && lead.updatedAt ? fmtTime(lead.updatedAt) : '—'}</dd></div>
+      </dl>
+      <div>
+        <h3>目前持仓</h3>
+        ${holdings.length ? `<ul class="lead-symbols">${syms}</ul>` : '<p class="hint">目前空仓</p>'}
+      </div>
+    </div>
+    <footer class="lead-card-actions">
+      <a class="lead-cta" href="#/analysis?lead=${encodeURIComponent(lead.id)}">查看分析 →</a>
+      <a class="lead-cta" href="#/signals?lead=${encodeURIComponent(lead.id)}">查看信号 →</a>
+    </footer>
+  </article>`;
+}
+
+function viewLeadersDc() {
+  const account = state.account || '';
+  const cached = state.accountLeaders && String(state.accountLeaders.account) === String(account) ? state.accountLeaders : null;
+  const data = cached?.data || null;
+  const err = cached?.error || '';
+  const all = data?.channels || [];
+  const days = data?.days || 30;
+  const loading = !data && !err;
+  const filterKeys = new Map();
+  for (const l of all) for (const h of l.holdings || []) {
+    const key = `${h.symbol}:${String(h.side || '').toUpperCase()}`;
+    if (!filterKeys.has(key)) filterKeys.set(key, { key, symbol: h.symbol, side: h.side, contract: h.contract || h.symbol });
+  }
+  const q = state.search.trim().toLowerCase();
+  const filtered = all.filter((l) => {
+    if (q && !String(l.name).toLowerCase().includes(q) && !String(l.id).includes(q)
+      && !String(l.guild || '').toLowerCase().includes(q)) return false;
+    if (state.holdingFilter.size) {
+      const keys = new Set((l.holdings || []).map((h) => `${h.symbol}:${String(h.side || '').toUpperCase()}`));
+      for (const k of state.holdingFilter) if (!keys.has(k)) return false;
+    }
+    return true;
+  });
+  // 停用/资料不足的频道 roi 为 null，由排序函数置于组末；其余按近 days 天收益率由高到低
+  const sorted = sortLeadersByRoi(filtered, new Map());
+  const chips = [...filterKeys.values()].slice(0, 24).map((f) => `<button type="button"
+    data-holding="${esc(f.key)}" aria-pressed="${state.holdingFilter.has(f.key)}">
+    ${esc(shortContract(f.contract))} · ${String(f.side).toUpperCase() === 'SHORT' ? '空' : '多'}</button>`).join('');
+  const historyDays = data?.historyDays || 0;
+  return `<div class="stack">
+    <header class="page-head"><h1>带单员广场</h1>
+      <p class="hint">以 DC forward 频道为带单员维度，账户 ${esc(account || '—')} · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）· 依近 ${days} 天收益率由高到低排序，资料不足或停用频道列于组末。收益率 = 权益曲线区间比值 (1+期末收益率)/(1+期初收益率)−1；持仓损益依平台实时行情标记价估算，未扣手续费。</p></header>
+    <div class="filter-bar">
+      <input type="search" id="lead-search" placeholder="搜索频道名称 / ID / 服务器" value="${esc(state.search)}" aria-label="搜索频道">
+      <span class="hint">依目前持仓筛选（可复选）</span>
+      <button type="button" class="secondary" id="clear-filters">清除筛选</button>
+      <span class="chip">账户 ${esc(account || '—')}</span>
+      <span class="hint">${data ? `数据时间 ${fmtTime(data.generatedAt)}${historyDays ? ` · 历史窗口 ${historyDays} 天` : ''}` : ''}</span>
+    </div>
+    <div class="filter-chips">${chips}</div>
+    <p class="hint">共 ${filtered.length} / ${all.length} 个频道${loading ? ' · 读取该账户真实订单绩效…' : ''}</p>
+    ${err ? `<section class="panel"><p class="hint loss">读取账户真实订单绩效失败：${esc(err)}</p></section>` : ''}
+    <div class="lead-grid">${sorted.map(realLeadCard).join('')
+      || `<p class="hint">${loading ? '读取该账户真实订单绩效中…' : (all.length ? '没有符合条件的频道。' : '该账户暂无频道真实订单数据')}</p>`}</div>
+  </div>`;
+}
+
 function viewLeaders() {
+  if (isDc()) return viewLeadersDc();
   const all = state.snapshot?.leads || [];
   const filterKeys = new Map();
   for (const l of all) for (const h of l.holdings || []) {
@@ -1038,6 +1164,26 @@ async function loadAccountTrades() {
   if (currentRoute().path === '/signals') render();
 }
 
+// 带单员广场（DC 模式）：读取所选长桥模拟盘账户 × 各频道的真实订单绩效（按近 30 天收益率排序）
+async function loadAccountLeaders() {
+  if (!isDc()) { state.accountLeaders = null; return; }
+  const account = state.account || '';
+  if (!account) {
+    state.accountLeaders = { account: '', data: null };
+    if (currentRoute().path === '/leaders') render();
+    return;
+  }
+  try {
+    const data = await api(`/api/dc/account-leaders?account=${encodeURIComponent(account)}&days=30`);
+    if (!isDc() || state.account !== account) return;
+    state.accountLeaders = { account, data };
+  } catch (err) {
+    if (!isDc() || state.account !== account) return;
+    state.accountLeaders = { account, data: null, error: String(err.message || err) };
+  }
+  if (currentRoute().path === '/leaders') render();
+}
+
 // 频道开仓记录：读取长桥模拟盘真实订单 + 账本归属后的开平仓明细（账户来自顶部全局下拉）
 async function loadRecordsDetail() {
   const lead = state.recordsLead;
@@ -1102,6 +1248,7 @@ function bindEvents() {
       state.search = '';
       state.dcSignals = null;
       state.accountTrades = null;
+      state.accountLeaders = null;
       loadCore().then(() => {
         render();
         if (currentRoute().path === '/analysis') loadAnalysisDetail();
@@ -1143,9 +1290,11 @@ function bindEvents() {
       state.analysisDetail = null;
       state.recordsDetail = null;
       state.accountTrades = null;
+      state.accountLeaders = null;
       state.loadingDetail = false;
       render();
       const path = currentRoute().path;
+      if (path === '/leaders') loadAccountLeaders();
       if (path === '/analysis') loadAnalysisDetail();
       if (path === '/records') loadRecordsDetail();
       if (path === '/signals') loadAccountTrades();
@@ -1188,6 +1337,10 @@ function bindEvents() {
     if (path === '/signals' && isDc() && (!state.accountTrades
         || String(state.accountTrades.account || '') !== String(state.account || ''))) {
       loadAccountTrades();
+    }
+    if (path === '/leaders' && isDc() && (!state.accountLeaders
+        || String(state.accountLeaders.account || '') !== String(state.account || ''))) {
+      loadAccountLeaders();
     }
   });
 }

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sortLeadersByRoi } from '../leader-sort.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SAMPLE_LEAD = '1397903375483539569'; // bi-期权-日内（样本数据含 M2/M14/M21）
@@ -161,6 +162,59 @@ test('账户真实成交明细：按账户聚合并按时间倒序（样本源�
   const one = await (await fetch(`${base}/api/dc/account-trades?account=M14&lead=${SAMPLE_LEAD}`)).json();
   assert.ok(one.trades.length >= 1 && one.trades.every((t) => String(t.channelId) === SAMPLE_LEAD));
   assert.ok(one.trades.length < b.trades.length);
+});
+
+test('带单员广场（DC 模式）：所选账户真实订单口径、30 天收益率与组末排序（样本源）', async () => {
+  const res = await fetch(`${base}/api/dc/account-leaders?account=M14&days=30`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-data-source'), 'dc-sample');
+  const b = await res.json();
+  assert.equal(b.account, 'M14');
+  assert.equal(b.days, 30);
+  assert.ok(b.generatedAt > 0 && b.historyDays > 0);
+  assert.equal(b.channels.length, 4, '全部频道都应出现（含该账户无成交的频道）');
+  const byId = Object.fromEntries(b.channels.map((c) => [c.id, c]));
+  const lead = byId[SAMPLE_LEAD];
+  assert.equal(lead.name, 'bi-期权-日内');
+  assert.equal(lead.trades, 16);
+  assert.equal(lead.pnl, 713);
+  assert.equal(lead.holdings.length, 2);
+  assert.equal(lead.rounds, 7);
+  assert.ok(lead.invested > 0);
+  // 近 30 天收益率：按 30 天前最后一个曲线点作基准的区间比值 (1+期末)/(1+期初)-1，不等同于 90 天全窗口 roi
+  assert.ok(lead.roi !== null && Number.isFinite(lead.roi));
+  assert.notEqual(lead.roi, lead.roiAll);
+  // 其余字段与带单员分析同一套真实订单口径
+  const ana = await (await fetch(`${base}/api/dc/account-analysis?lead=${SAMPLE_LEAD}&account=M14`)).json();
+  assert.equal(lead.pnl, ana.summary.pnl);
+  assert.equal(lead.realized, ana.summary.realized);
+  assert.equal(lead.unrealized, ana.summary.unrealized);
+  assert.equal(lead.winRate, ana.summary.winRate);
+  assert.equal(lead.drawdown, ana.summary.drawdown);
+  assert.equal(lead.trades, ana.summary.trades);
+  assert.deepEqual(lead.holdings, ana.holdings);
+  // 该账户无成交的频道视为资料不足：收益率置空，排序位于组末
+  const missing = b.channels.filter((c) => c.trades === 0);
+  assert.ok(missing.length >= 2);
+  assert.ok(missing.every((c) => c.roi === null));
+  const sorted = sortLeadersByRoi(b.channels, new Map());
+  const firstNull = sorted.findIndex((c) => c.roi === null);
+  assert.ok(firstNull > 0, '有数据的频道应排在资料不足频道之前');
+  assert.ok(sorted.slice(firstNull).every((c) => c.roi === null));
+  for (let i = 1; i < firstNull; i++) assert.ok(sorted[i - 1].roi >= sorted[i].roi, '应按近 30 天收益率由高到低');
+  // 切换账户：同一频道数字随账户变化
+  const m2 = await (await fetch(`${base}/api/dc/account-leaders?account=M2&days=30`)).json();
+  assert.equal(m2.account, 'M2');
+  const leadM2 = m2.channels.find((c) => c.id === SAMPLE_LEAD);
+  assert.equal(leadM2.trades, 12);
+  assert.notEqual(leadM2.pnl, lead.pnl);
+  // 未传 account 默认首个账户；参数校验
+  const def = await (await fetch(`${base}/api/dc/account-leaders`)).json();
+  assert.equal(def.account, 'M2');
+  assert.equal((await fetch(`${base}/api/dc/account-leaders?account=M99`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-leaders?account=M14&days=0`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-leaders?account=M14&days=abc`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-leaders?account=M14&days=366`)).status, 400);
 });
 
 test('账户分析接口参数校验', async () => {

@@ -246,6 +246,33 @@ async function getPublicData(reqUrl) {
   return await task;
 }
 
+const round6 = (v) => Math.round(v * 1e6) / 1e6;
+
+// 每日权益曲线（[ms, 累计收益率]）按时间窗口切片：保留窗口前最后一个点作为基准 + 窗口内各点
+function clipPointsByCutoff(points, cutoff) {
+  const arr = Array.isArray(points) ? points.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) : [];
+  if (!cutoff) return arr;
+  const kept = arr.filter((p) => Number(p[0]) >= cutoff);
+  const before = arr.filter((p) => Number(p[0]) < cutoff);
+  return before.length ? [before[before.length - 1], ...kept] : kept;
+}
+
+// 区间收益率：窗口起点收益率与最新收益率的比值 (1+期末)/(1+期初)-1；
+// 窗口内无基准点时以期初 0 为基准。资料不足（无曲线）返回 null。
+function roiOverCutoff(points, cutoff) {
+  const arr = Array.isArray(points) ? points.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[1]))) : [];
+  if (!arr.length) return null;
+  const last = Number(arr[arr.length - 1][1]);
+  let base = 0;
+  if (cutoff) {
+    const before = arr.filter((p) => Number(p[0]) < cutoff);
+    if (before.length) base = Number(before[before.length - 1][1]);
+  }
+  const denom = 1 + base;
+  if (!Number.isFinite(last) || !Number.isFinite(base) || denom <= 0) return null;
+  return round6((1 + last) / denom - 1);
+}
+
 async function handleDc(reqUrl, res, method) {
   const sendJson = (status, obj, source = '') => {
     const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -320,7 +347,7 @@ async function handleDc(reqUrl, res, method) {
     return;
   }
   // 长桥模拟盘账户维度：账户列表 / 账户 × 频道分析 / 账户真实成交明细
-  if (p === '/api/dc/accounts' || p === '/api/dc/account-analysis' || p === '/api/dc/account-trades') {
+  if (p === '/api/dc/accounts' || p === '/api/dc/account-analysis' || p === '/api/dc/account-trades' || p === '/api/dc/account-leaders') {
     const rec = await loadRecordsDataset();
     if (!rec) {
       sendJson(503, { error: 'records dataset unavailable' });
@@ -355,6 +382,65 @@ async function handleDc(reqUrl, res, method) {
       return;
     }
     const acctAnalysis = (rdata.analysis || {})[account] || {};
+    if (p === '/api/dc/account-leaders') {
+      // 带单员广场（DC 模式）：所选长桥模拟盘账户 × 各频道的真实订单绩效，按近 days 天收益率由高到低排序
+      let days = 30;
+      if (reqUrl.searchParams.has('days')) {
+        days = Number(reqUrl.searchParams.get('days'));
+        if (!Number.isInteger(days) || days < 1 || days > 365) {
+          sendJson(400, { error: 'invalid days' });
+          return;
+        }
+      }
+      const cut = Number(meta.generatedAt) - days * 86400000;
+      let snapLeads = [];
+      try {
+        const dcMeta = await loadDcDataset();
+        snapLeads = dcMeta?.data?.leads || [];
+      } catch { /* 快照不可用时仅缺频道分组/启停标记 */ }
+      const snapById = new Map(snapLeads.map((l) => [String(l.id), l]));
+      const channels = channelList.map((ch) => {
+        const cid = String(ch.id);
+        const a = acctAnalysis[cid] || null;
+        const summary = a?.summary || {};
+        const metaLead = snapById.get(cid) || {};
+        const trades = Number(summary.trades) || 0;
+        const points = clipPointsByCutoff(a?.points || [], cut);
+        const enabled = metaLead.enabled === undefined ? true : Boolean(metaLead.enabled);
+        const rawRoi = trades > 0 ? roiOverCutoff(a?.points || [], cut) : null;
+        const holdings = a?.holdings || [];
+        const lastTrade = (a?.trades || []).reduce((m, t) => Math.max(m, Number(t.time) || 0), 0);
+        return {
+          id: cid,
+          name: String(metaLead.name || metaLead.discordName || ch.name || cid),
+          guild: String(metaLead.guild || ''),
+          enabled,
+          portfolioType: enabled ? 'PUBLIC' : 'PRIVATE',
+          days,
+          historyDays: Number(summary.windowDays || rdata.historyDays) || 0,
+          // 资料不足（该账户下无成交或曲线缺失）与停用频道：收益率置空，前端列于组末
+          roi: enabled ? rawRoi : null,
+          roiAll: summary.roi ?? null,
+          pnl: Number(summary.pnl) || 0,
+          realized: Number(summary.realized) || 0,
+          unrealized: Number(summary.unrealized) || 0,
+          winRate: summary.winRate ?? null,
+          drawdown: summary.drawdown ?? null,
+          invested: Number(summary.invested) || 0,
+          trades,
+          rounds: Number(summary.rounds) || 0,
+          wins: Number(summary.wins) || 0,
+          openPositions: holdings.length,
+          holdings,
+          points,
+          updatedAt: lastTrade || Number(meta.generatedAt) || 0,
+        };
+      });
+      sendJson(200, {
+        ...meta, account, accounts, days, channels,
+      }, rec.source);
+      return;
+    }
     if (p === '/api/dc/account-analysis') {
       const leadId = reqUrl.searchParams.get('lead') || '';
       if (!/^\d{1,25}$/.test(leadId)) {

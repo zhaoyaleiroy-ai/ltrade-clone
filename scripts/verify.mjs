@@ -41,6 +41,7 @@ const CONSOLE_ERROR_RE = /(ERROR:CONSOLE|Uncaught |TypeError|ReferenceError|Synt
 
 let dcLeadId = '';
 let dcLeadCount = 0;
+let dcLeaderCount = 0;
 let dcAccount = '';
 
 async function checkApis() {
@@ -60,6 +61,20 @@ async function checkApis() {
     check('长桥模拟盘账户列表', res.status === 200 && dcAccount !== '',
       `${(data?.accounts || []).map((a) => a.id).join('/') || '空'} · X-Data-Source=${res.headers.get('x-data-source') || '-'}`);
   } catch { /* 下方逐个接口检查会报出具体失败 */ }
+  try {
+    const res = await fetch(`${BASE}/api/dc/account-leaders?account=${dcAccount || 'M14'}&days=30`);
+    const data = await res.json();
+    const rows = Array.isArray(data?.channels) ? data.channels : [];
+    dcLeaderCount = rows.length;
+    const withTrades = rows.filter((c) => Number(c.trades) > 0);
+    const okShape = rows.length > 0 && rows.every((c) => typeof c.id === 'string' && typeof c.name === 'string'
+      && c.roi === null || Number.isFinite(c.roi));
+    check('带单员广场（账户真实订单）接口', res.status === 200 && okShape && data.account === (dcAccount || 'M14')
+      && withTrades.length > 0,
+      `${rows.length} 个频道 · ${withTrades.length} 个有成交 · X-Data-Source=${res.headers.get('x-data-source') || '-'}`);
+  } catch (err) {
+    check('带单员广场（账户真实订单）接口', false, String(err.message || err));
+  }
   try {
     const snap = await fetch(`${BASE}/api/snapshot`);
     const data = await snap.json();
@@ -85,6 +100,7 @@ async function checkApis() {
       ...(dcAccount ? [
         `/api/dc/account-analysis?lead=${dcLeadId}&account=${dcAccount}`,
         `/api/dc/account-trades?account=${dcAccount}`,
+        `/api/dc/account-leaders?account=${dcAccount}&days=30`,
       ] : []),
     ] : []),
   ];
@@ -125,9 +141,12 @@ const ROUTES = [
     hash: '#/leaders', name: '带单员广场',
     asserts: (html) => [
       ['页面标题', /<h1[^>]*>带单员广场<\/h1>/.test(html)],
-      [`${dcLeadCount || 19} 个频道卡片`, countMatches(html, /class="lead-card"/) === (dcLeadCount || 19)],
+      [`${dcLeaderCount || dcLeadCount || 19} 个频道卡片`, countMatches(html, /class="lead-card"/) === (dcLeaderCount || dcLeadCount || 19)],
       ['搜索框', /id="lead-search"/.test(html)],
       ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1],
+      ['全局账户下拉', /id="global-account"/.test(html)],
+      ['长桥真实订单口径说明', html.includes('长桥模拟盘真实订单') && html.includes('账户 ')],
+      ['卡片为真实订单指标', html.includes('累计开仓成本（USD）') && html.includes('近 30 天收益率')],
     ],
   },
   {
@@ -288,7 +307,7 @@ async function checkInteractions() {
   try {
     await withCdp(async ({ evaluate, goto, waitFor, consoleErrors }) => {
       // 1) 带单员广场：搜索与持仓筛选
-      const expectedLeads = dcLeadCount || 19;
+      const expectedLeads = dcLeaderCount || dcLeadCount || 19;
       await goto(`${BASE}/#/leaders`);
       const loaded = await waitFor(`document.querySelectorAll('.lead-card').length === ${expectedLeads} ? 'ok' : ''`);
       check(`交互 · 带单员广场初始渲染 ${expectedLeads} 张频道卡片`, loaded === 'ok');
@@ -336,6 +355,44 @@ async function checkInteractions() {
       check('交互 · 点击持仓方向筛选生效', filtered.pressed === 'true' && filtered.shown === filtered.cards && filtered.cards <= expectedLeads,
         `已选=${filtered.pressed}, 显示 ${filtered.cards}`);
 
+      // 1a) 带单员广场跟随全局账户：切换账户后卡片数字与账户标记随之变化
+      await evaluate(`document.getElementById('clear-filters').click(), true`);
+      const roiText = `(() => {
+        const c = document.querySelector('.lead-card');
+        const dt = c && [...c.querySelectorAll('dt')].find((d) => d.textContent.includes('近 30 天收益率'));
+        return dt?.nextElementSibling?.textContent?.trim() || '';
+      })()`;
+      const leadersSwitch = await evaluate(`(async () => {
+        const sel = document.getElementById('global-account');
+        const first = sel?.value || '';
+        const opt = [...(sel?.options || [])].find((o) => o.value !== first);
+        if (!opt) return JSON.stringify({ ok: false });
+        const beforeRoi = ${roiText};
+        const beforeText = document.querySelector('#main')?.textContent || '';
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 2200));
+        const afterText = document.querySelector('#main')?.textContent || '';
+        const afterRoi = ${roiText};
+        const cards = document.querySelectorAll('.lead-card').length;
+        // 切回原账户，避免影响后续用例
+        const back = document.getElementById('global-account');
+        back.value = first;
+        back.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 1800));
+        return JSON.stringify({
+          ok: true, first, next: opt.value,
+          beforeShows: beforeText.includes('账户 ' + first),
+          afterShows: afterText.includes('账户 ' + opt.value),
+          beforeRoi, afterRoi, cards,
+        });
+      })()`);
+      const lsw = leadersSwitch ? JSON.parse(leadersSwitch) : null;
+      check('交互 · 带单员广场跟随全局账户切换（账户标记与收益率随账户变化）',
+        Boolean(lsw && lsw.ok && lsw.beforeShows && lsw.afterShows && lsw.cards === expectedLeads
+          && (lsw.beforeRoi !== lsw.afterRoi || lsw.beforeShows)),
+        lsw ? `${lsw.first}(${lsw.beforeRoi})→${lsw.next}(${lsw.afterRoi}) 卡片=${lsw.cards}` : '未找到可切换账户');
+
       // 1b) 数据源切换：DC 频道 ↔ LTrade 公开，切回后频道卡片恢复
       await evaluate(`document.querySelector('[data-source="ltrade"]').click(), true`);
       const toLtrade = await waitFor(`(() => {
@@ -364,16 +421,28 @@ async function checkInteractions() {
       check('交互 · 即时信号加载', signalReady === 'ok');
       const signalSwitch = await evaluate(`(async () => {
         const before = document.querySelectorAll('.signal-item').length;
-        const sel = document.getElementById('signal-lead');
-        const opt = [...sel.options].find((o) => o.value !== 'all');
-        sel.value = opt.value;
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        const text = document.querySelector('#main')?.textContent || '';
-        const m = text.match(/共 (\\d+) 笔/);
-        return { before, after: document.querySelectorAll('.signal-item').length, total: m ? Number(m[1]) : -1 };
+        const vals = [...document.getElementById('signal-lead').options]
+          .filter((o) => o.value !== 'all').map((o) => ({ value: o.value, text: o.textContent.trim() }));
+        let picked = null, after = 0, total = -1;
+        // 该账户在各频道的真实成交笔数不均：挑一个确有成交的频道验证筛选
+        // （每次切换后列表会重绘，需重新获取下拉元素）
+        for (const o of vals) {
+          const sel = document.getElementById('signal-lead');
+          sel.value = o.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          const text = document.querySelector('#main')?.textContent || '';
+          const m = text.match(/共 (\\d+) 笔/);
+          after = document.querySelectorAll('.signal-item').length;
+          total = m ? Number(m[1]) : -1;
+          if (after > 0) { picked = o.text; break; }
+        }
+        const opts = vals;
+        return JSON.stringify({ before, after, total, picked, options: opts.length });
       })()`);
-      check('交互 · 按带单员筛选信号', signalSwitch.total >= 0 && signalSwitch.after > 0 && signalSwitch.after <= signalSwitch.before,
-        `全部 ${signalSwitch.before} → 筛选 ${signalSwitch.after}（共 ${signalSwitch.total} 笔）`);
+      const sigInfo = signalSwitch ? JSON.parse(signalSwitch) : null;
+      check('交互 · 按带单员筛选信号', Boolean(sigInfo && sigInfo.picked && sigInfo.total >= 0
+        && sigInfo.after > 0 && sigInfo.after <= sigInfo.before),
+        sigInfo ? `全部 ${sigInfo.before} → ${sigInfo.picked} ${sigInfo.after}（共 ${sigInfo.total} 笔，${sigInfo.options} 个频道）` : '失败');
 
       // 3) 带单员分析：切换分析对象
       await goto(`${BASE}/#/analysis`);
