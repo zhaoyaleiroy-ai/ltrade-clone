@@ -41,6 +41,7 @@ const CONSOLE_ERROR_RE = /(ERROR:CONSOLE|Uncaught |TypeError|ReferenceError|Synt
 
 let dcLeadId = '';
 let dcLeadCount = 0;
+let dcAccount = '';
 
 async function checkApis() {
   let leadId = '';
@@ -51,6 +52,13 @@ async function checkApis() {
     dcLeadId = String(data?.leads?.[0]?.id || '');
     check('DC 快照含可分析的频道 id', /^\d+$/.test(dcLeadId), dcLeadId || '空');
     check('DC 快照收录频道', dcLeadCount > 0, `${dcLeadCount} 个`);
+  } catch { /* 下方逐个接口检查会报出具体失败 */ }
+  try {
+    const res = await fetch(`${BASE}/api/dc/accounts`);
+    const data = await res.json();
+    dcAccount = String(data?.accounts?.[0]?.id || '');
+    check('长桥模拟盘账户列表', res.status === 200 && dcAccount !== '',
+      `${(data?.accounts || []).map((a) => a.id).join('/') || '空'} · X-Data-Source=${res.headers.get('x-data-source') || '-'}`);
   } catch { /* 下方逐个接口检查会报出具体失败 */ }
   try {
     const snap = await fetch(`${BASE}/api/snapshot`);
@@ -68,11 +76,16 @@ async function checkApis() {
     ] : []),
     '/api/dc/meta',
     '/api/dc/signals',
+    '/api/dc/accounts',
     ...(dcLeadId ? [
       `/api/dc/lead-performance?lead=${dcLeadId}`,
       `/api/dc/lead-trades?lead=${dcLeadId}&days=30`,
       `/api/dc/lead-activity?lead=${dcLeadId}`,
-      `/api/dc/channel-records?lead=${dcLeadId}&account=M14`,
+      `/api/dc/channel-records?lead=${dcLeadId}&account=${dcAccount || 'M14'}`,
+      ...(dcAccount ? [
+        `/api/dc/account-analysis?lead=${dcLeadId}&account=${dcAccount}`,
+        `/api/dc/account-trades?account=${dcAccount}`,
+      ] : []),
     ] : []),
   ];
   check('快照含可分析的带单员 id', /^\d+$/.test(leadId), leadId || '空');
@@ -129,9 +142,11 @@ const ROUTES = [
     hash: '#/analysis', name: '带单员分析',
     asserts: (html) => [
       ['页面标题', /<h1[^>]*>带单员分析<\/h1>/.test(html)],
+      ['全局账户下拉', /id="global-account"/.test(html)],
+      ['长桥真实订单口径说明', html.includes('长桥模拟盘真实订单')],
       ['核心绩效', html.includes('核心绩效')],
       ['KPI 卡片', countMatches(html, /class="kpi"/) >= 4],
-      ['绩效图表', /class="chart-box"/.test(html)],
+      ['绩效图表容器', /class="chart-box"/.test(html)],
       ['成交明细表', /交易行为 · 开仓、加仓、减仓、平仓/.test(html)],
       ['成交动作明细含开仓时间与操作时间', html.includes('成交动作明细')
         && html.includes('<th>开仓时间</th>') && html.includes('<th>操作时间</th>')],
@@ -142,7 +157,7 @@ const ROUTES = [
     asserts: (html) => [
       ['页面标题', /<h1[^>]*>频道开仓记录<\/h1>/.test(html)],
       ['频道下拉', /id="records-lead"/.test(html)],
-      ['账户下拉', /id="records-account"/.test(html)],
+      ['全局账户下拉', /id="global-account"/.test(html)],
       ['主动刷新按钮', /id="records-refresh"/.test(html)],
       ['Excel 8 列表头 + 盈亏比例齐全', ['交易日(ET)', '开了哪些仓', '开仓时间(ET)', '开仓张数（单张价 × 张数）',
         '开仓金额', '平均平仓价', '平仓时间(ET) · 张数 @ 成交价', '盈亏金额', '盈亏比例'].every((h) => html.includes(h))],
@@ -377,20 +392,41 @@ async function checkInteractions() {
       check('交互 · 切换分析带单员后保持渲染', analysisSwitch.changed && analysisSwitch.hasKpi && analysisAfter.title === '带单员分析' && analysisAfter.kpi >= 4,
         `KPI ${analysisAfter.kpi}`);
 
-      // 3b) 频道开仓记录：切换账户 + 主动刷新（真实拉取长桥模拟盘订单）
+      // 3b) 全局账户维度：切换账户后分析页与开仓记录同步刷新
+      const accAnalysis = await evaluate(`(async () => {
+        const sel = document.getElementById('global-account');
+        const first = sel?.value || '';
+        const opt = [...(sel?.options || [])].find((o) => o.value !== first);
+        if (!opt) return JSON.stringify({ ok: false });
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 1800));
+        const text = document.querySelector('#main')?.textContent || '';
+        return JSON.stringify({
+          ok: true, first, next: opt.value, selected: document.getElementById('global-account')?.value,
+          showed: text.includes('账户 ' + opt.value), saved: localStorage.getItem('ltrade.account'),
+          kpi: document.querySelectorAll('#main .kpi').length,
+        });
+      })()`);
+      const aaInfo = accAnalysis ? JSON.parse(accAnalysis) : null;
+      check('交互 · 切换最外层账户刷新带单员分析', Boolean(aaInfo && aaInfo.ok && aaInfo.selected === aaInfo.next
+        && aaInfo.showed && aaInfo.saved === aaInfo.next && aaInfo.kpi >= 4),
+        aaInfo ? `${aaInfo.first}→${aaInfo.selected} KPI=${aaInfo.kpi}` : '未找到可切换账户');
+
+      // 3c) 频道开仓记录：切换账户 + 主动刷新（真实拉取长桥模拟盘订单）
       await goto(`${BASE}/#/records?lead=1397903375483539569`);
       const recReady = await waitFor(`document.querySelectorAll('#main table tbody td.sym').length > 0 ? 'ok' : ''`);
-      check('交互 · 频道开仓记录加载（默认账户 M2）', recReady === 'ok');
+      check('交互 · 频道开仓记录加载（默认账户）', recReady === 'ok');
 
       const accSwitch = await evaluate(`(async () => {
-        const sel = document.getElementById('records-account');
+        const sel = document.getElementById('global-account');
         const first = sel.value;
         const opt = [...sel.options].find((o) => o.value !== first);
         if (!opt) return JSON.stringify({ ok: false });
         sel.value = opt.value;
         sel.dispatchEvent(new Event('change', { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 1500));
-        const cur = document.getElementById('records-account');
+        await new Promise((r) => setTimeout(r, 1800));
+        const cur = document.getElementById('global-account');
         return JSON.stringify({
           first, next: opt.value, selected: cur ? cur.value : '',
           rows: document.querySelectorAll('#main table tbody td.sym').length,
@@ -398,8 +434,8 @@ async function checkInteractions() {
         });
       })()`);
       const accInfo = accSwitch ? JSON.parse(accSwitch) : null;
-      check('交互 · 切换账户查询开仓记录', Boolean(accInfo && accInfo.selected === accInfo.next && accInfo.rows >= 1
-        && accInfo.title.includes(accInfo.next)), accInfo ? `${accInfo.first}→${accInfo.selected} 行数=${accInfo.rows}` : '失败');
+      check('交互 · 切换最外层账户查询开仓记录', Boolean(accInfo && accInfo.selected === accInfo.next && accInfo.rows >= 1
+        && accInfo.title.includes(accInfo.selected)), accInfo ? `${accInfo.first}→${accInfo.selected} 行数=${accInfo.rows}` : '失败');
 
       const dateOrder = await evaluate(`(() => {
         const ds = [...document.querySelectorAll('#main table tbody tr')]

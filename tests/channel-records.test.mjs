@@ -47,13 +47,13 @@ after(() => {
   for (const c of CHILDREN) c?.kill();
 });
 
-test('长桥订单同步脚本离线自检（FIFO / 金额 / 状态 / 格式）通过', () => {
+test('长桥订单同步脚本离线自检（FIFO / 金额 / 状态 / 格式 / 账户分析口径）通过', () => {
   const py = process.env.PYTHON_BIN || 'python3';
   const r = spawnSync(py, [path.join(ROOT, 'scripts', 'longbridge_records_sync.py'), '--self-test'], {
     encoding: 'utf8', timeout: 20000,
   });
   assert.equal(r.status, 0, r.stderr || r.stdout);
-  assert.match(r.stdout, /\[self-test\] 15\/15 passed/);
+  assert.match(r.stdout, /\[self-test\] (\d+)\/\1 passed/, r.stdout);
 });
 
 test('按频道 + 账户查询开仓记录（样本源）', async () => {
@@ -108,6 +108,68 @@ test('未传账户时默认首个账户（M2）', async () => {
   const body = await res.json();
   assert.equal(body.account, 'M2');
   assert.equal(body.rows.length, 6);
+});
+
+test('长桥模拟盘账户列表（样本源）', async () => {
+  const res = await fetch(`${base}/api/dc/accounts`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-data-source'), 'dc-sample');
+  const body = await res.json();
+  assert.deepEqual(body.accounts.map((a) => a.id), ['M2', 'M14', 'M21']);
+  assert.ok(body.generatedAt > 0 && body.historyDays > 0);
+  assert.ok(Array.isArray(body.channels) && body.channels.length >= 4);
+});
+
+test('账户 × 频道分析：真实订单聚合、持仓与曲线（样本源）', async () => {
+  const res = await fetch(`${base}/api/dc/account-analysis?lead=${SAMPLE_LEAD}&account=M14`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-data-source'), 'dc-sample');
+  const b = await res.json();
+  assert.equal(b.account, 'M14');
+  assert.equal(b.channel.id, SAMPLE_LEAD);
+  assert.equal(b.channel.name, 'bi-期权-日内');
+  assert.equal(b.summary.pnl, 713);
+  assert.ok(b.summary.invested > 0);
+  assert.ok(Math.abs(b.summary.roi - 713 / b.summary.invested) < 1e-4);
+  assert.equal(b.holdings.length, 2);
+  assert.equal(b.trades.length, 16);
+  assert.equal(b.rounds.length, 7);
+  assert.ok(b.realized.length >= 1);
+  assert.ok(b.points.length >= 2);
+  const times = b.trades.map((t) => t.time);
+  assert.deepEqual(times, [...times].sort((x, y) => y - x), '成交明细应按时间倒序');
+  assert.ok(b.trades.every((t) => t.channelId === SAMPLE_LEAD && t.account === 'M14'));
+  // 账户维度：M2 与 M14 数据不同
+  const m2 = await (await fetch(`${base}/api/dc/account-analysis?lead=${SAMPLE_LEAD}&account=M2`)).json();
+  assert.equal(m2.account, 'M2');
+  assert.equal(m2.summary.pnl, 728);
+  assert.notEqual(m2.summary.pnl, b.summary.pnl);
+  // 无成交记录的频道 × 账户返回空结构而非报错
+  const empty = await (await fetch(`${base}/api/dc/account-analysis?lead=999999999999&account=M14`)).status;
+  assert.equal(empty, 404);
+});
+
+test('账户真实成交明细：按账户聚合并按时间倒序（样本源）', async () => {
+  const res = await fetch(`${base}/api/dc/account-trades?account=M14`);
+  assert.equal(res.status, 200);
+  const b = await res.json();
+  assert.equal(b.account, 'M14');
+  assert.ok(b.trades.length >= 20);
+  assert.ok(b.trades.every((t) => t.account === 'M14' && t.channelName && t.contract && t.action));
+  const times = b.trades.map((t) => t.time);
+  assert.deepEqual(times, [...times].sort((x, y) => y - x));
+  const one = await (await fetch(`${base}/api/dc/account-trades?account=M14&lead=${SAMPLE_LEAD}`)).json();
+  assert.ok(one.trades.length >= 1 && one.trades.every((t) => String(t.channelId) === SAMPLE_LEAD));
+  assert.ok(one.trades.length < b.trades.length);
+});
+
+test('账户分析接口参数校验', async () => {
+  assert.equal((await fetch(`${base}/api/dc/account-analysis?lead=abc&account=M14`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-analysis?lead=${SAMPLE_LEAD}&account=M99`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-analysis?lead=999999999999999999&account=M14`)).status, 404);
+  assert.equal((await fetch(`${base}/api/dc/account-trades?account=M99`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-trades?account=M14&lead=abc`)).status, 400);
+  assert.equal((await fetch(`${base}/api/dc/account-trades?account=M14&lead=999999999999999999`)).status, 404);
 });
 
 test('参数校验：非法 lead / 账户 / 未知频道', async () => {

@@ -15,11 +15,18 @@ const SAMPLE = {
 const initialMode = (() => {
   try { return localStorage.getItem('ltrade.source') === 'ltrade' ? 'ltrade' : 'dc'; } catch { return 'dc'; }
 })();
+const initialAccount = (() => {
+  try { return localStorage.getItem('ltrade.account') || ''; } catch { return ''; }
+})();
 
 const state = {
   mode: initialMode, // 'dc' = DC forward 频道（每频道一位带单员）；'ltrade' = 目标站公开数据
   snapshot: null,
   dcSignals: null,
+  accounts: [], // 长桥模拟盘账户（来自 lb-records.json，新增账户自动出现）
+  account: initialAccount, // 最外层账户维度：分析 / 开仓记录 / 即时信号 共用
+  accountTrades: null,
+  accountTradesLoading: false,
   demoOverview: null,
   demoPoints: null,
   perf: new Map(),
@@ -30,7 +37,6 @@ const state = {
   analysisDetail: null,
   loadingDetail: false,
   recordsLead: '',
-  recordsAccount: '',
   recordsDetail: null,
   recordsLoading: false,
   recordsRefreshing: false,
@@ -63,8 +69,8 @@ const fmtNum = (v, d = 2) => Number.isFinite(Number(v))
   ? Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
   : '—';
 const fmtInt = (v) => Number.isFinite(Number(v)) ? Math.round(Number(v)).toLocaleString('en-US') : '—';
-const fmtPct = (v, d = 2) => Number.isFinite(Number(v))
-  ? `${v >= 0 ? '+' : ''}${(v * 100).toFixed(d)}%` : '—';
+const fmtPct = (v, d = 2) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
+  ? '—' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(d)}%`;
 const fmtCompact = (v) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
@@ -163,9 +169,15 @@ function allSignals() {
 
 async function loadCore() {
   if (isDc()) {
-    const [snapshot, signals] = await Promise.all([api('/api/snapshot'), api('/api/signals')]);
+    const [snapshot, signals, accountsRes] = await Promise.all([
+      api('/api/snapshot'), api('/api/signals'), api('/api/dc/accounts').catch(() => null),
+    ]);
     state.snapshot = snapshot;
     state.dcSignals = signals.signals || [];
+    state.accounts = (accountsRes?.accounts || []).map((a) => ({
+      id: String(a.id), label: String(a.label || a.id), memberId: a.memberId, aaid: a.aaid,
+    }));
+    if (!state.accounts.some((a) => a.id === state.account)) state.account = state.accounts[0]?.id || '';
     state.demoOverview = null;
     state.demoPoints = null;
     state.lastSync = Date.now();
@@ -176,6 +188,7 @@ async function loadCore() {
     return;
   }
   state.dcSignals = null;
+  state.accounts = [];
   const [snapshot, demoOverview, demoPoints] = await Promise.all([
     api('/api/snapshot'), api('/api/demo/overview'), api('/api/demo/points'),
   ]);
@@ -321,6 +334,27 @@ function signalItem(s, showLead = true) {
         ${Number.isFinite(Number(s.qty)) ? ` · 数量 ${fmtNum(s.qty, 4)}` : ''}</div>
     </div>
     <div class="signal-price">${fmtNum(s.price, 4)}<div class="signal-meta">USDT</div></div>
+  </div>`;
+}
+
+// DC 账户维度：长桥模拟盘真实成交订单（与开仓记录同源）
+function realTradeItem(t) {
+  const isSell = t.action === '减仓' || t.action === '平仓' || t.action === '到期';
+  const cls = isSell ? 'short' : 'long';
+  const px = Number(t.price) || 0;
+  return `<div class="signal-item ${cls}">
+    <span class="side ${cls}">${esc(t.action || '成交')}</span>
+    <div>
+      <div class="row" style="gap:.4rem">
+        <span class="signal-sym">${esc(t.contract || t.symbol || '—')}</span>
+        <span class="tag long">多</span>
+        ${t.channelName ? `<span class="tag">${esc(t.channelName)}</span>` : ''}
+      </div>
+      <div class="signal-meta">${t.account ? `${esc(t.account)} · ` : ''}${fmtTime(t.time)}
+        ${Number.isFinite(Number(t.qty)) ? ` · 数量 ${fmtNum(t.qty, 2)}` : ''}
+        ${Number(t.realized) ? ` · 已实现 ${Number(t.realized) > 0 ? '+' : ''}${fmtNum(t.realized)}` : ''}</div>
+    </div>
+    <div class="signal-price">${fmtNum(px, px < 10 ? 4 : 2)}<div class="signal-meta">USD</div></div>
   </div>`;
 }
 
@@ -483,24 +517,175 @@ function viewLeaders() {
 }
 
 function viewSignals() {
+  const dc = isDc();
+  if (dc) {
+    const account = state.account || '';
+    const cached = state.accountTrades && String(state.accountTrades.account) === String(account) ? state.accountTrades : null;
+    const data = cached?.data || null;
+    const err = cached?.error || '';
+    const channelList = state.snapshot?.leads?.length
+      ? state.snapshot.leads.map((l) => ({ id: String(l.id), name: l.name }))
+      : (data?.channels || []);
+    let rows = data?.trades || [];
+    if (state.signalLead !== 'all') rows = rows.filter((r) => String(r.channelId) === String(state.signalLead));
+    const options = channelList.map((l) => `<option value="${esc(l.id)}"
+      ${String(state.signalLead) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
+    return `<div class="stack">
+      <header class="page-head"><h1>即时信号</h1>
+        <p class="hint">按所选长桥模拟盘账户查看各 DC 频道的真实成交订单（开仓 / 加仓 / 减仓 / 平仓 / 到期，来源与开仓记录同源）· 每 30 秒自动更新 · 时间依装置时区显示。</p></header>
+      <div class="filter-bar">
+        <label class="hint" for="signal-lead">频道</label>
+        <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>全部频道</option>${options}</select>
+        <span class="chip">账户 ${esc(account || '—')}</span>
+        <button type="button" id="refresh-signals">重新整理</button>
+        <span class="hint">共 ${rows.length} 笔${data?.generatedAt ? ` · 数据时间 ${fmtTime(data.generatedAt)}` : ''}</span>
+        ${state.accountTradesLoading ? '<span class="chip warn">读取该账户真实成交…</span>' : ''}
+      </div>
+      ${err ? `<section class="panel"><p class="hint loss">读取账户真实成交失败：${esc(err)}</p></section>` : ''}
+      <section class="panel"><h2>最新真实成交 · 账户 ${esc(account || '—')}</h2>
+        <div class="signal-list">${rows.slice(0, 120).map(realTradeItem).join('')
+          || `<p class="hint">${state.accountTradesLoading || (!data && !err) ? '读取该账户真实成交中…' : '该账户暂无真实成交记录'}</p>`}</div>
+      </section>
+    </div>`;
+  }
   let rows = allSignals();
   if (state.signalLead !== 'all') rows = rows.filter((r) => String(r.leadId) === String(state.signalLead));
   const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
     ${String(state.signalLead) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
-  const dc = isDc();
   return `<div class="stack">
     <header class="page-head"><h1>即时信号</h1>
-      <p class="hint">${dc
-    ? '汇集所有 DC forward 频道的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。'
-    : '接收所有收录带单员的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。'}</p></header>
+      <p class="hint">接收所有收录带单员的新信号 · 每 30 秒自动更新 · 时间依装置时区显示。</p></header>
     <div class="filter-bar">
-      <label class="hint" for="signal-lead">${dc ? '频道' : '带单员'}</label>
-      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>${dc ? '全部频道' : '全部带单员'}</option>${options}</select>
+      <label class="hint" for="signal-lead">带单员</label>
+      <select id="signal-lead"><option value="all" ${state.signalLead === 'all' ? 'selected' : ''}>全部带单员</option>${options}</select>
       <button type="button" id="refresh-signals">重新整理</button>
       <span class="hint">共 ${rows.length} 笔</span>
     </div>
-    <section class="panel"><h2>${dc ? '最新频道信号' : '最新开平仓动态'}</h2>
+    <section class="panel"><h2>最新开平仓动态</h2>
       <div class="signal-list">${rows.slice(0, 120).map((s) => signalItem(s)).join('') || '<p class="hint">暂无信号</p>'}</div>
+    </section>
+  </div>`;
+}
+
+function viewAnalysisDc(lead, options) {
+  const account = state.account || '';
+  const same = state.analysisDetail && String(state.analysisDetail.lead) === String(lead.id)
+    && String(state.analysisDetail.account || '') === String(account);
+  const data = same ? (state.analysisDetail.data || null) : null;
+  const err = same ? (state.analysisDetail.error || '') : '';
+  const loading = state.loadingDetail || (!data && !err);
+  const s = data?.summary || {};
+  const days = data?.historyDays || state.snapshot?.windowDays || 90;
+  const points = (data?.points || []).map((p) => [p[0], p[1] * 100]);
+  const holdings = data?.holdings || [];
+  const realizedRows = (data?.realized || []).slice(0, 20);
+  const tradeRows = data?.trades || [];
+  const recentTrades = tradeRows.slice(0, 20);
+  const rounds = data?.rounds || [];
+  const actionCounts = { 开仓: 0, 加仓: 0, 减仓: 0, 平仓: 0 };
+  for (const [k, v] of Object.entries(data?.actions || {})) {
+    if (actionCounts[k] != null) actionCounts[k] = Number(v) || 0;
+  }
+  const pnl = Number(s.pnl || 0);
+  const holdingsTotal = holdings.reduce((x, h) => x + Number(h.pnl || 0), 0);
+  const holdingsTable = holdings.length ? `<div class="table-wrap"><table>
+    <thead><tr><th>合约</th><th>方向</th><th>数量</th><th>开仓均价</th><th>标记价</th><th>持仓损益（USD）</th></tr></thead>
+    <tbody>${holdings.map((h) => `<tr><td class="sym">${esc(h.contract || h.symbol)}</td>
+      <td><span class="tag long">${esc(h.side || 'LONG')}</span></td>
+      <td>${fmtNum(h.qty, 2)}</td><td>${fmtNum(h.entry, 4)}</td><td>${fmtNum(h.mark, 4)}</td>
+      <td class="${pnlClass(h.pnl)}">${Number(h.pnl) >= 0 ? '+' : ''}${fmtNum(h.pnl)}</td></tr>`).join('')}
+    </tbody></table></div>` : `<p class="hint">${loading ? '读取长桥真实持仓中…' : '目前空仓（按长桥模拟盘真实持仓）'}</p>`;
+  return `<div class="stack">
+    <header class="page-head"><h1>带单员分析</h1>
+      <p class="hint">以 DC forward 频道 × 长桥模拟盘账户为维度，依据长桥模拟盘真实订单查看持仓、成交、损益和历史绩效。时间依装置时区显示。</p></header>
+    <div class="filter-bar">
+      <label class="hint" for="analysis-lead">频道</label>
+      <select id="analysis-lead">${options}</select>
+      <span class="chip">账户 ${esc(account || '—')}</span>
+      <span class="hint">${data ? `数据时间 ${fmtTime(data.generatedAt)}` : ''}</span>
+      ${loading ? '<span class="chip warn">读取长桥真实订单分析…</span>' : ''}
+    </div>
+    ${err ? `<section class="panel"><p class="hint loss">读取账户分析失败：${esc(err)}</p></section>` : ''}
+    <section class="panel">
+      <h2>核心绩效</h2>
+      <p class="hint">账户 ${esc(account || '—')} × 频道 ${esc(lead.name)} · 长桥模拟盘真实订单（与开仓记录同源）· 近 ${days} 天 · 收益率 = 盈亏 ÷ 累计开仓成本 · 未扣手续费</p>
+      <dl class="kpi-grid" style="margin-block:.8rem">
+        <div class="kpi"><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(s.roi)}">${fmtPct(s.roi)}</dd></div>
+        <div class="kpi"><dt>盈亏（USD）</dt><dd class="${pnlClass(pnl)}">${data ? `${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}` : '—'}</dd></div>
+        <div class="kpi"><dt>胜率</dt><dd>${data ? fmtPct(s.winRate, 1) : '—'}</dd></div>
+        <div class="kpi"><dt>最大回撤</dt><dd class="${Number(s.drawdown) < 0 ? 'loss' : ''}">${data ? (Number(s.drawdown) < 0 ? fmtPct(s.drawdown, 1) : '0.00%') : '—'}</dd></div>
+      </dl>
+      ${data ? `<dl class="lead-stats" style="margin-block-end:.8rem">
+        <div><dt>已实现盈亏</dt><dd class="${pnlClass(s.realized)}">${Number(s.realized) >= 0 ? '+' : ''}${fmtNum(s.realized)}</dd></div>
+        <div><dt>持仓浮盈</dt><dd class="${pnlClass(s.unrealized)}">${Number(s.unrealized) >= 0 ? '+' : ''}${fmtNum(s.unrealized)}</dd></div>
+        <div><dt>累计开仓成本</dt><dd>${fmtNum(s.invested)}</dd></div>
+        <div><dt>成交笔数</dt><dd>${fmtInt(s.trades)}</dd></div>
+        <div><dt>已平仓回合</dt><dd>${fmtInt(s.rounds)}</dd></div>
+        <div><dt>当前持仓</dt><dd>${fmtInt(s.openPositions)}</dd></div>
+      </dl>` : ''}
+      <h3>权益走势 · %</h3>
+      <div class="chart-box" style="margin-block-start:.5rem">${points.length >= 2
+        ? svgLine(points, { color: (s.roi ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })
+        : `<span class="hint">${loading ? '读取中…' : '暂无足够曲线数据'}</span>`}</div>
+    </section>
+    <section class="panel">
+      <h2>当前持仓（长桥模拟盘真实持仓）</h2>
+      <p class="hint">当前持仓损益合计 <strong class="${pnlClass(holdingsTotal)}">${holdingsTotal >= 0 ? '+' : ''}${fmtNum(holdingsTotal)} USD</strong> · 数量来自长桥真实持仓，归属按同账户同合约订单 FIFO；标记价取长桥最新行情，缺失时以最新成交价代替。</p>
+      <div style="margin-block-start:.6rem">${holdingsTable}</div>
+    </section>
+    <section class="grid-2">
+      <div class="panel">
+        <h2>最近已实现损益</h2>
+        <p class="hint">长桥真实订单按同账户同合约 FIFO 配对（含到期归零）· USD · 最多显示 20 笔</p>
+        <div class="table-wrap" style="margin-block-start:.6rem"><table>
+          <thead><tr><th>时间</th><th>合约</th><th>方向</th><th>已实现损益</th></tr></thead>
+          <tbody>${realizedRows.length ? realizedRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.contract || r.symbol)}</td>
+            <td><span class="tag long">${esc(r.side || 'LONG')}</span></td>
+            <td class="${pnlClass(r.pnl)}">${Number(r.pnl) >= 0 ? '+' : ''}${fmtNum(r.pnl)}</td></tr>`).join('')
+            : `<tr><td colspan="4" class="hint">${loading ? '读取中…' : '暂无已实现损益'}</td></tr>`}</tbody>
+        </table></div>
+      </div>
+      <div class="panel">
+        <h2>最近成交（长桥真实订单）</h2>
+        <p class="hint">该账户在该频道的真实成交订单（开仓 / 加仓 / 减仓 / 平仓 / 到期）· 最多显示 20 笔</p>
+        <div class="table-wrap" style="margin-block-start:.6rem"><table>
+          <thead><tr><th>时间</th><th>合约</th><th>动作</th><th>价格</th><th>数量</th><th>已实现损益</th></tr></thead>
+          <tbody>${recentTrades.length ? recentTrades.map((r) => `<tr><td>${fmtTime(r.time)}</td>
+            <td class="sym">${esc(r.contract || r.symbol)}</td>
+            <td><span class="tag ${r.action === '开仓' || r.action === '加仓' ? 'long' : 'short'}">${esc(r.action)}</span></td>
+            <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 2)}</td>
+            <td class="${pnlClass(r.realized)}">${Number(r.realized) ? `${Number(r.realized) > 0 ? '+' : ''}${fmtNum(r.realized)}` : '—'}</td></tr>`).join('')
+            : `<tr><td colspan="6" class="hint">${loading ? '读取中…' : '暂无成交记录'}</td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>交易行为 · 开仓、加仓、减仓、平仓</h2>
+      <p class="hint">该账户在该频道的长桥真实成交动作分布与已平仓回合（近 ${days} 天）</p>
+      <dl class="kpi-grid" style="margin-block:.8rem">
+        ${Object.entries(actionCounts).map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${data ? fmtInt(v) : '—'}</dd></div>`).join('')}
+        <div class="kpi"><dt>已平仓回合</dt><dd>${data ? fmtInt(rounds.length) : '—'}</dd></div>
+      </dl>
+      <h3>成交动作明细 · 最近 20 条</h3>
+      <p class="hint">开仓时间为该回合首次开仓时间；操作时间为该笔真实订单成交时间（到期归零按到期时刻计入）。</p>
+      ${data ? `<div class="table-wrap" style="margin-block-start:.6rem"><table>
+        <thead><tr><th>开仓时间</th><th>操作时间</th><th>合约</th><th>方向</th><th>动作</th><th>价格</th><th>数量</th><th>已实现损益</th></tr></thead>
+        <tbody>${recentTrades.length ? recentTrades.map((r) => `<tr>
+          <td>${fmtTime(r.opened)}</td><td>${fmtTime(r.time)}</td>
+          <td class="sym">${esc(r.contract || r.symbol)}</td>
+          <td><span class="tag long">${esc(r.side || 'LONG')}</span></td>
+          <td>${esc(r.action)}</td>
+          <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 2)}</td>
+          <td class="${pnlClass(r.realized)}">${Number(r.realized) > 0 ? '+' : ''}${fmtNum(r.realized)}</td>
+        </tr>`).join('') : '<tr><td colspan="8" class="hint">暂无成交动作</td></tr>'}</tbody>
+      </table></div>` : `<p class="hint">${loading ? '读取长桥真实成交中…' : '暂无成交动作'}</p>`}
+      ${rounds.length ? `<div class="table-wrap" style="margin-block-start:.75rem"><table>
+        <thead><tr><th>合约</th><th>方向</th><th>开仓</th><th>平仓</th><th>名目价值</th><th>已实现损益</th></tr></thead>
+        <tbody>${rounds.slice(0, 20).map((r) => `<tr><td class="sym">${esc(r.contract || r.symbol)}</td>
+          <td><span class="tag long">${esc(r.side || 'LONG')}</span></td>
+          <td>${fmtNum(r.entry, 4)}</td><td>${fmtNum(r.exit, 4)}</td><td>${fmtCompact(r.cost)}</td>
+          <td class="${pnlClass(r.realized)}">${Number(r.realized) >= 0 ? '+' : ''}${fmtNum(r.realized)}</td></tr>`).join('')}</tbody>
+      </table></div>` : `<p class="hint">${loading ? '读取中…' : '暂无已平仓回合'}</p>`}
     </section>
   </div>`;
 }
@@ -509,25 +694,24 @@ function viewAnalysis() {
   const lead = leadById(state.analysisLead);
   if (!lead) return `<section class="panel"><h1>带单员分析</h1><p class="hint">目前没有带单员可查看。</p></section>`;
   const dc = isDc();
-  const cur = dc ? 'USD' : 'USDT';
+  const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
+    ${String(l.id) === String(lead.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
+  if (dc) return viewAnalysisDc(lead, options);
+  const cur = 'USDT';
   const days = state.snapshot?.windowDays || 30;
   const perf = state.perf.get(String(lead.id));
   const detail = String(state.analysisDetail?.lead) === String(lead.id) ? state.analysisDetail.data : null;
-  const options = (state.snapshot?.leads || []).map((l) => `<option value="${esc(l.id)}"
-    ${String(l.id) === String(lead.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
-  const pnl = dc
-    ? (lead.holdings || []).reduce((s, h) => s + Number(h.pnl || 0), 0)
-    : holdingsPnl(lead);
+  const pnl = holdingsPnl(lead);
   const holdings = lead.holdings || [];
   const holdingsTable = holdings.length ? `<div class="table-wrap"><table>
     <thead><tr><th>合约</th><th>方向</th><th>数量</th><th>开仓均价</th><th>标记价</th><th>持仓损益（${cur}）</th></tr></thead>
     <tbody>${holdings.map((h) => {
-      const dir = String(h.side).toUpperCase() === 'SHORT' ? -1 : 1;
-      const hp = dc ? Number(h.pnl || 0) : (Number(h.mark) - Number(h.entry)) * Number(h.qty) * dir;
-      return `<tr><td class="sym">${esc(h.contract || h.symbol)}</td><td><span class="tag ${sideClass(h.side)}">${esc(h.side)}</span></td>
+    const dir = String(h.side).toUpperCase() === 'SHORT' ? -1 : 1;
+    const hp = (Number(h.mark) - Number(h.entry)) * Number(h.qty) * dir;
+    return `<tr><td class="sym">${esc(h.contract || h.symbol)}</td><td><span class="tag ${sideClass(h.side)}">${esc(h.side)}</span></td>
         <td>${fmtNum(h.qty, 4)}</td><td>${fmtNum(h.entry, 4)}</td><td>${fmtNum(h.mark, 4)}</td>
         <td class="${pnlClass(hp)}">${hp >= 0 ? '+' : ''}${fmtNum(hp)}</td></tr>`;
-    }).join('')}</tbody></table></div>` : '<p class="hint">目前空仓</p>';
+  }).join('')}</tbody></table></div>` : '<p class="hint">目前空仓</p>';
   const perfPoints = perf?.points?.map((p) => [p[0], p[1] * 100]) || [];
   const realizedRows = (lead.recentRealized || []).slice(0, 20);
   const recentRows = (lead.recent || []).slice(0, 20);
@@ -535,31 +719,22 @@ function viewAnalysis() {
   const actionRows = withOpenedTime(detail?.rows || []).slice(0, 20);
   const actionCounts = { 开仓: 0, 加仓: 0, 减仓: 0, 平仓: 0 };
   for (const r of detail?.rows || []) if (actionCounts[r.action] != null) actionCounts[r.action]++;
-  const recentHead = dc ? '<tr><th>时间</th><th>合约</th><th>动作</th><th>价格</th><th>频道</th></tr>'
-    : '<tr><th>时间</th><th>合约</th><th>买卖</th><th>价格</th><th>数量</th></tr>';
-  const recentBody = dc
-    ? recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.contract || r.symbol)}</td>
-        <td><span class="tag ${String(r.positionSide).toUpperCase() === 'SHORT' ? 'short' : 'long'}">${esc(r.actionLabel || r.action)}</span></td>
-        <td>${fmtNum(r.price, 2)}</td><td>${esc(r.leadName || '')}</td></tr>`).join('')
-    : recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
-        <td><span class="tag ${sideClass(r.positionSide)}">${actionLabel(r.side)}</span></td>
-        <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td></tr>`).join('');
+  const recentHead = '<tr><th>时间</th><th>合约</th><th>买卖</th><th>价格</th><th>数量</th></tr>';
+  const recentBody = recentRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
+      <td><span class="tag ${sideClass(r.positionSide)}">${actionLabel(r.side)}</span></td>
+      <td>${fmtNum(r.price, 4)}</td><td>${fmtNum(r.qty, 4)}</td></tr>`).join('');
   return `<div class="stack">
     <header class="page-head"><h1>带单员分析</h1>
-      <p class="hint">${dc
-    ? '以 DC forward 频道为带单员维度，查看持仓、成交、损益和历史模拟绩效。时间依装置时区显示。'
-    : '依带单员查看持仓、成交、损益和历史绩效。时间依装置时区显示。'}</p></header>
+      <p class="hint">依带单员查看持仓、成交、损益和历史绩效。时间依装置时区显示。</p></header>
     <div class="filter-bar">
-      <label class="hint" for="analysis-lead">${dc ? '频道' : '带单员'}</label>
+      <label class="hint" for="analysis-lead">带单员</label>
       <select id="analysis-lead">${options}</select>
-      <span class="hint">${dc ? '数据更新' : '同步'} ${fmtTime(lead.up)}</span>
+      <span class="hint">同步 ${fmtTime(lead.up)}</span>
       ${state.loadingDetail ? '<span class="chip warn">读取成交明细…</span>' : ''}
     </div>
     <section class="panel">
       <h2>核心绩效</h2>
-      <p class="hint">${dc
-    ? `频道模拟账户 · 近 ${days} 天归档信号按 dc-forwarder 口径回放（$${fmtInt(lead.initialCash || 1000)} 起、$1000/笔、滑点 2%）`
-    : '带单员原始统计 · 币安公开历史仓位 · 近期收益率与回撤'}</p>
+      <p class="hint">带单员原始统计 · 币安公开历史仓位 · 近期收益率与回撤</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
         <div class="kpi"><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(perf?.roi)}">${fmtPct(perf?.roi)}</dd></div>
         <div class="kpi"><dt>盈亏（${cur}）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
@@ -570,16 +745,14 @@ function viewAnalysis() {
       <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: (perf?.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })}</div>
     </section>
     <section class="panel">
-      <h2>${dc ? '当前持仓（模拟账本）' : '依公开成交推算的持仓'}</h2>
+      <h2>依公开成交推算的持仓</h2>
       <p class="hint">目前持仓损益合计 <strong class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)} ${cur}</strong></p>
       <div style="margin-block-start:.6rem">${holdingsTable}</div>
     </section>
     <section class="grid-2">
       <div class="panel">
         <h2>最近已实现损益</h2>
-        <p class="hint">${dc
-    ? `模拟账本减仓、平仓已实现损益 · ${cur} · 最多显示 20 笔`
-    : '显示纪录合计 · USDT · 最多显示 20 笔币安公开的 USDT 合约减仓、平仓损益，未扣手续费及资金费。'}</p>
+        <p class="hint">显示纪录合计 · USDT · 最多显示 20 笔币安公开的 USDT 合约减仓、平仓损益，未扣手续费及资金费。</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
           <thead><tr><th>时间</th><th>合约</th><th>方向</th><th>已实现损益</th></tr></thead>
           <tbody>${realizedRows.map((r) => `<tr><td>${fmtTime(r.time)}</td><td class="sym">${esc(r.symbol)}</td>
@@ -589,9 +762,7 @@ function viewAnalysis() {
       </div>
       <div class="panel">
         <h2>最近成交信号</h2>
-        <p class="hint">${dc
-    ? '来自该频道的最近解析信号（开仓 / 卖方开仓 / 加仓 / 减仓 / 平仓 / 行情更新）。'
-    : '原因显示公开委托类型。成交损益来自币安公开纪录，未扣手续费及资金费。'}</p>
+        <p class="hint">原因显示公开委托类型。成交损益来自币安公开纪录，未扣手续费及资金费。</p>
         <div class="table-wrap" style="margin-block-start:.6rem"><table>
           <thead>${recentHead}</thead>
           <tbody>${recentBody}</tbody>
@@ -600,9 +771,7 @@ function viewAnalysis() {
     </section>
     <section class="panel">
       <h2>交易行为 · 开仓、加仓、减仓、平仓</h2>
-      <p class="hint">${dc
-    ? `该频道近 ${days} 天模拟成交动作分布与已平仓回合`
-    : '依公开成交推算的最近 30 天动作分布与已平仓回合'}</p>
+      <p class="hint">依公开成交推算的最近 30 天动作分布与已平仓回合</p>
       <dl class="kpi-grid" style="margin-block:.8rem">
         ${Object.entries(actionCounts).map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd>${detail ? fmtInt(v) : '—'}</dd></div>`).join('')}
         <div class="kpi"><dt>已平仓回合</dt><dd>${detail ? fmtInt(rounds.length) : '—'}</dd></div>
@@ -647,16 +816,14 @@ function viewRecords() {
   if (!state.recordsLead && leads.length) state.recordsLead = String(leads[0].id);
   const detail = state.recordsDetail;
   const sameTarget = detail && String(detail.lead) === String(state.recordsLead)
-    && String(detail.account || '') === String(state.recordsAccount || detail?.account || '');
+    && String(detail.account || '') === String(state.account || detail?.account || '');
   const data = sameTarget ? (detail.data || null) : null;
   const loadError = sameTarget ? (detail.error || '') : '';
   const channelList = leads.length
     ? leads.map((l) => ({ id: String(l.id), name: l.name }))
     : (data?.channels || []);
   const channelOptions = channelList.map((c) => `<option value="${esc(c.id)}"${String(c.id) === String(state.recordsLead) ? ' selected' : ''}>${esc(c.name || c.id)}</option>`).join('');
-  const accounts = (data?.accounts?.length ? data.accounts : [{ id: 'M2' }, { id: 'M14' }, { id: 'M21' }]);
-  const account = state.recordsAccount || data?.account || accounts[0].id;
-  const accountOptions = accounts.map((a) => `<option value="${esc(a.id)}"${String(a.id) === String(account) ? ' selected' : ''}>${esc(a.label || a.id)}</option>`).join('');
+  const account = state.account || data?.account || '';
   const rows = data?.rows || [];
   const summary = data?.summary || null;
   const errors = (data?.errors || []).filter(Boolean);
@@ -680,13 +847,12 @@ function viewRecords() {
   const meta = data?.generatedAt ? `数据时间 ${fmtTime(data.generatedAt)}` : '';
   return `<div class="stack">
     <header class="page-head"><h1>频道开仓记录</h1>
-      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径，并额外计算一列「盈亏比例」（已实现盈亏 ÷ 已平仓部分对应的开仓成本，未平仓显示 —）；盈亏按国内习惯展示（盈利红 +、亏损绿 -）。
+      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细（账户由右上角全局「账户」下拉选择）：与「期权跟单频道开仓明细」Excel 表格 8 列同口径，并额外计算一列「盈亏比例」（已实现盈亏 ÷ 已平仓部分对应的开仓成本，未平仓显示 —）；盈亏按国内习惯展示（盈利红 +、亏损绿 -）。
       长桥订单与账本 order_id 对齐归属频道；盈亏按同账户同合约真实成交价 FIFO 配对，未扣手续费；时间均为美东 ET，按美股交易日分天。</p></header>
     <div class="filter-bar">
       <label class="hint" for="records-lead">频道</label>
       <select id="records-lead">${channelOptions}</select>
-      <label class="hint" for="records-account">账户</label>
-      <select id="records-account">${accountOptions}</select>
+      <span class="chip">账户 ${esc(account || '—')}</span>
       <button type="button" id="records-refresh" class="primary" ${state.recordsRefreshing ? 'disabled' : ''}>${state.recordsRefreshing ? '刷新中…' : '主动刷新'}</button>
       ${state.recordsLoading ? '<span class="chip warn">读取中…</span>' : ''}
       ${notice}
@@ -779,6 +945,17 @@ function syncNav(route) {
   document.querySelectorAll('.source-switch button').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.source === state.mode));
   });
+  const picker = document.getElementById('account-picker');
+  const accSel = document.getElementById('global-account');
+  if (picker && accSel) {
+    const show = isDc() && state.accounts.length > 0;
+    picker.hidden = !show;
+    if (show) {
+      const html = state.accounts.map((a) => `<option value="${esc(a.id)}"${a.id === state.account ? ' selected' : ''}>${esc(a.label || a.id)}</option>`).join('');
+      if (accSel.innerHTML !== html) accSel.innerHTML = html;
+      accSel.value = state.account;
+    }
+  }
   const st = document.getElementById('data-status');
   const sample = state.source === 'sample' || state.source === 'dc-sample';
   st.className = `chip ${sample ? 'warn' : 'ok'}`;
@@ -807,6 +984,27 @@ function render() {
 async function loadAnalysisDetail() {
   const id = state.analysisLead;
   if (!id) return;
+  if (isDc()) {
+    const account = state.account || '';
+    if (!account) {
+      state.analysisDetail = { lead: id, account: '', data: null, error: '未选择长桥模拟盘账户' };
+      if (currentRoute().path === '/analysis') render();
+      return;
+    }
+    state.loadingDetail = true;
+    if (currentRoute().path === '/analysis') render();
+    try {
+      const data = await api(`/api/dc/account-analysis?lead=${encodeURIComponent(id)}&account=${encodeURIComponent(account)}`);
+      if (state.analysisLead !== id || state.account !== account) return;
+      state.analysisDetail = { lead: id, account, data };
+    } catch (err) {
+      if (state.analysisLead !== id || state.account !== account) return;
+      state.analysisDetail = { lead: id, account, data: null, error: String(err.message || err) };
+    }
+    state.loadingDetail = false;
+    if (currentRoute().path === '/analysis') render();
+    return;
+  }
   state.loadingDetail = true;
   if (currentRoute().path === '/analysis') render();
   try {
@@ -817,19 +1015,48 @@ async function loadAnalysisDetail() {
   if (currentRoute().path === '/analysis') render();
 }
 
-// 频道开仓记录：读取长桥模拟盘真实订单 + 账本归属后的开平仓明细（支持按频道 / 账户查询）
+// DC 账户维度：读取所选账户在各频道的真实成交订单（即时信号页使用）
+async function loadAccountTrades() {
+  if (!isDc()) { state.accountTrades = null; return; }
+  const account = state.account || '';
+  if (!account) {
+    state.accountTrades = { account: '', data: null, channels: [] };
+    if (currentRoute().path === '/signals') render();
+    return;
+  }
+  state.accountTradesLoading = true;
+  if (currentRoute().path === '/signals') render();
+  try {
+    const data = await api(`/api/dc/account-trades?account=${encodeURIComponent(account)}`);
+    if (state.account !== account) return;
+    state.accountTrades = { account, data };
+  } catch (err) {
+    if (state.account !== account) return;
+    state.accountTrades = { account, data: null, error: String(err.message || err) };
+  }
+  state.accountTradesLoading = false;
+  if (currentRoute().path === '/signals') render();
+}
+
+// 频道开仓记录：读取长桥模拟盘真实订单 + 账本归属后的开平仓明细（账户来自顶部全局下拉）
 async function loadRecordsDetail() {
   const lead = state.recordsLead;
   if (!lead || !isDc()) return;
-  const account = state.recordsAccount || '';
+  const account = state.account || '';
+  if (!account) {
+    state.recordsDetail = { lead, account: '', data: null, error: '未选择长桥模拟盘账户' };
+    if (currentRoute().path === '/records') render();
+    return;
+  }
   state.recordsLoading = true;
   if (currentRoute().path === '/records') render();
   try {
-    const qs = `lead=${encodeURIComponent(lead)}${account ? `&account=${encodeURIComponent(account)}` : ''}`;
+    const qs = `lead=${encodeURIComponent(lead)}&account=${encodeURIComponent(account)}`;
     const data = await api(`/api/dc/channel-records?${qs}`);
-    state.recordsDetail = { lead, account: String(data.account || account || ''), data };
-    if (data.account) state.recordsAccount = String(data.account);
+    if (state.recordsLead !== lead || state.account !== account) return;
+    state.recordsDetail = { lead, account: String(data.account || account), data };
   } catch (err) {
+    if (state.recordsLead !== lead || state.account !== account) return;
     state.recordsDetail = { lead, account, data: null, error: String(err.message || err) };
   }
   state.recordsLoading = false;
@@ -869,16 +1096,17 @@ function bindEvents() {
       state.analysisLead = '';
       state.recordsDetail = null;
       state.recordsLead = '';
-      state.recordsAccount = '';
       state.recordsNotice = '';
       state.signalLead = 'all';
       state.holdingFilter.clear();
       state.search = '';
       state.dcSignals = null;
+      state.accountTrades = null;
       loadCore().then(() => {
         render();
         if (currentRoute().path === '/analysis') loadAnalysisDetail();
         if (currentRoute().path === '/records') loadRecordsDetail();
+        if (currentRoute().path === '/signals' && isDc()) loadAccountTrades();
       }).catch(() => { render(); });
       return;
     }
@@ -890,7 +1118,11 @@ function bindEvents() {
       return;
     }
     if (btn.id === 'clear-filters') { state.search = ''; state.holdingFilter.clear(); render(); return; }
-    if (btn.id === 'refresh-signals') { loadCore().then(render).catch(() => {}); return; }
+    if (btn.id === 'refresh-signals') {
+      if (isDc()) { loadCore().then(() => loadAccountTrades()).catch(() => {}); }
+      else loadCore().then(render).catch(() => {});
+      return;
+    }
     if (btn.id === 'records-refresh') { refreshRecords(); }
   });
   document.addEventListener('input', (e) => {
@@ -903,6 +1135,22 @@ function bindEvents() {
     }
   });
   document.addEventListener('change', (e) => {
+    if (e.target.id === 'global-account') {
+      const val = e.target.value || '';
+      if (!val || val === state.account) return;
+      state.account = val;
+      try { localStorage.setItem('ltrade.account', val); } catch { /* ignore */ }
+      state.analysisDetail = null;
+      state.recordsDetail = null;
+      state.accountTrades = null;
+      state.loadingDetail = false;
+      render();
+      const path = currentRoute().path;
+      if (path === '/analysis') loadAnalysisDetail();
+      if (path === '/records') loadRecordsDetail();
+      if (path === '/signals') loadAccountTrades();
+      return;
+    }
     if (e.target.id === 'signal-lead') { state.signalLead = e.target.value; render(); }
     if (e.target.id === 'analysis-lead') { state.analysisLead = e.target.value; loadAnalysisDetail(); }
     if (e.target.id === 'records-lead') {
@@ -910,28 +1158,36 @@ function bindEvents() {
       state.recordsNotice = '';
       loadRecordsDetail();
     }
-    if (e.target.id === 'records-account') {
-      state.recordsAccount = e.target.value;
-      state.recordsNotice = '';
-      loadRecordsDetail();
-    }
   });
   window.addEventListener('hashchange', () => {
     const { path, params } = currentRoute();
+    if (params.has('account')) {
+      const acc = params.get('account') || '';
+      if (acc && (!state.accounts.length || state.accounts.some((a) => a.id === acc))) {
+        state.account = acc;
+        try { localStorage.setItem('ltrade.account', acc); } catch { /* ignore */ }
+      }
+    }
     if (params.has('lead')) {
       if (path === '/analysis') state.analysisLead = params.get('lead');
       if (path === '/signals') state.signalLead = params.get('lead');
       if (path === '/records') state.recordsLead = params.get('lead');
     }
-    if (path === '/records' && params.has('account')) state.recordsAccount = params.get('account') || '';
     render();
-    if (path === '/analysis' && (!state.analysisDetail || String(state.analysisDetail.lead) !== String(state.analysisLead))) {
-      loadAnalysisDetail();
+    if (path === '/analysis') {
+      const wantAccount = isDc() ? String(state.account || '') : '';
+      const has = state.analysisDetail && String(state.analysisDetail.lead) === String(state.analysisLead)
+        && String(state.analysisDetail.account || '') === wantAccount;
+      if (!has) loadAnalysisDetail();
     }
     if (path === '/records' && isDc() && (!state.recordsDetail
         || String(state.recordsDetail.lead) !== String(state.recordsLead)
-        || String(state.recordsDetail.account || '') !== String(state.recordsAccount))) {
+        || String(state.recordsDetail.account || '') !== String(state.account || ''))) {
       loadRecordsDetail();
+    }
+    if (path === '/signals' && isDc() && (!state.accountTrades
+        || String(state.accountTrades.account || '') !== String(state.account || ''))) {
+      loadAccountTrades();
     }
   });
 }
@@ -940,16 +1196,25 @@ async function start() {
   bindEvents();
   try {
     const initRoute = currentRoute();
-    if (initRoute.path === '/records') {
-      if (initRoute.params.has('lead')) state.recordsLead = initRoute.params.get('lead') || '';
-      if (initRoute.params.has('account')) state.recordsAccount = initRoute.params.get('account') || '';
+    if (initRoute.params.has('account')) {
+      const acc = initRoute.params.get('account') || '';
+      if (acc) {
+        state.account = acc;
+        try { localStorage.setItem('ltrade.account', acc); } catch { /* ignore */ }
+      }
     }
+    if (initRoute.path === '/records' && initRoute.params.has('lead')) state.recordsLead = initRoute.params.get('lead') || '';
     await loadCore();
     render();
     if (currentRoute().path === '/analysis') loadAnalysisDetail();
     if (currentRoute().path === '/records') loadRecordsDetail();
+    if (currentRoute().path === '/signals' && isDc()) loadAccountTrades();
     setInterval(async () => {
-      try { await loadCore(); render(); } catch { /* 保留上次资料 */ }
+      try {
+        await loadCore();
+        render();
+        if (currentRoute().path === '/signals' && isDc()) loadAccountTrades();
+      } catch { /* 保留上次资料 */ }
     }, 30000);
   } catch (err) {
     document.getElementById('main').innerHTML = `<section class="panel"><h1>载入失败</h1>

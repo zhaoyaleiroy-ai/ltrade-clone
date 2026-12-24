@@ -319,6 +319,104 @@ async function handleDc(reqUrl, res, method) {
     }, rec.source);
     return;
   }
+  // 长桥模拟盘账户维度：账户列表 / 账户 × 频道分析 / 账户真实成交明细
+  if (p === '/api/dc/accounts' || p === '/api/dc/account-analysis' || p === '/api/dc/account-trades') {
+    const rec = await loadRecordsDataset();
+    if (!rec) {
+      sendJson(503, { error: 'records dataset unavailable' });
+      return;
+    }
+    const rdata = rec.data;
+    const accounts = (rdata.accounts || []).map((a) => ({
+      id: String(a.id || a.label || ''), label: String(a.label || a.id || ''),
+      memberId: a.memberId, aaid: String(a.aaid || ''),
+    })).filter((a) => a.id);
+    const meta = {
+      generatedAt: rdata.generatedAt || 0,
+      generatedAtIso: rdata.generatedAtIso || '',
+      historyDays: rdata.historyDays || 0,
+    };
+    const channelList = rdata.channels || [];
+    if (p === '/api/dc/accounts') {
+      if (!accounts.length) {
+        sendJson(503, { error: 'no paper account available' });
+        return;
+      }
+      sendJson(200, {
+        ...meta, accounts, channels: channelList,
+        stats: rdata.stats || {}, errors: rdata.errors || [],
+      }, rec.source);
+      return;
+    }
+    let account = reqUrl.searchParams.get('account') || '';
+    if (!account) account = accounts[0]?.id || '';
+    if (!accounts.some((a) => a.id === account)) {
+      sendJson(400, { error: 'invalid account' });
+      return;
+    }
+    const acctAnalysis = (rdata.analysis || {})[account] || {};
+    if (p === '/api/dc/account-analysis') {
+      const leadId = reqUrl.searchParams.get('lead') || '';
+      if (!/^\d{1,25}$/.test(leadId)) {
+        sendJson(400, { error: 'invalid lead' });
+        return;
+      }
+      const ch = channelList.find((c) => String(c.id) === leadId);
+      if (!ch) {
+        sendJson(404, { error: 'channel not found' });
+        return;
+      }
+      const a = acctAnalysis[leadId] || {
+        summary: {
+          realized: 0, unrealized: 0, pnl: 0, roi: null, winRate: null, drawdown: 0,
+          invested: 0, trades: 0, rounds: 0, wins: 0, openPositions: 0,
+          windowDays: rdata.historyDays || 0,
+        },
+        points: [], holdings: [], realized: [], trades: [], rounds: [], actions: {},
+      };
+      sendJson(200, {
+        ...meta, account, accounts,
+        channel: { id: String(ch.id), name: ch.name },
+        summary: a.summary || {},
+        points: a.points || [],
+        holdings: a.holdings || [],
+        realized: a.realized || [],
+        trades: a.trades || [],
+        rounds: a.rounds || [],
+        actions: a.actions || {},
+      }, rec.source);
+      return;
+    }
+    // /api/dc/account-trades?account=M14&lead=<可选频道>
+    const leadParam = reqUrl.searchParams.get('lead') || '';
+    if (leadParam && !/^\d{1,25}$/.test(leadParam)) {
+      sendJson(400, { error: 'invalid lead' });
+      return;
+    }
+    if (leadParam && !channelList.some((c) => String(c.id) === leadParam)) {
+      sendJson(404, { error: 'channel not found' });
+      return;
+    }
+    const nameOf = (cid) => String(channelList.find((c) => String(c.id) === cid)?.name || cid);
+    const trades = [];
+    for (const [cid, a] of Object.entries(acctAnalysis)) {
+      if (leadParam && cid !== leadParam) continue;
+      for (const t of (a.trades || [])) {
+        trades.push({
+          ...t,
+          channelId: t.channelId || cid,
+          channelName: t.channelName || nameOf(cid),
+          account: t.account || account,
+        });
+      }
+    }
+    trades.sort((x, y) => (Number(y.time) || 0) - (Number(x.time) || 0));
+    sendJson(200, {
+      ...meta, account, accounts, channels: channelList,
+      total: trades.length, trades,
+    }, rec.source);
+    return;
+  }
   const dc = await loadDcDataset();
   if (!dc) {
     sendJson(503, { error: 'dc dataset unavailable' });
