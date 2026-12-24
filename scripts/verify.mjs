@@ -75,6 +75,18 @@ async function checkApis() {
   } catch (err) {
     check('带单员广场（账户真实订单）接口', false, String(err.message || err));
   }
+  if (dcAccount) {
+    try {
+      const res = await fetch(`${BASE}/api/dc/account-leaders?account=${dcAccount}&days=90`);
+      const data = await res.json();
+      const rows = Array.isArray(data?.channels) ? data.channels : [];
+      check('带单员广场近 90 天窗口接口', res.status === 200 && data.days === 90 && rows.length === dcLeaderCount
+        && rows.every((c) => c.roi === null || Number.isFinite(c.roi)),
+        `${rows.length} 个频道 · days=${data.days} · X-Data-Source=${res.headers.get('x-data-source') || '-'}`);
+    } catch (err) {
+      check('带单员广场近 90 天窗口接口', false, String(err.message || err));
+    }
+  }
   try {
     const snap = await fetch(`${BASE}/api/snapshot`);
     const data = await snap.json();
@@ -101,6 +113,7 @@ async function checkApis() {
         `/api/dc/account-analysis?lead=${dcLeadId}&account=${dcAccount}`,
         `/api/dc/account-trades?account=${dcAccount}`,
         `/api/dc/account-leaders?account=${dcAccount}&days=30`,
+        `/api/dc/account-leaders?account=${dcAccount}&days=90`,
       ] : []),
     ] : []),
   ];
@@ -149,6 +162,13 @@ const ROUTES = [
       ['长桥真实订单口径说明', html.includes('长桥模拟盘真实订单') && html.includes('账户 ')],
       ['卡片为真实订单指标', html.includes('近 30 天开仓成本（USD）') && html.includes('近 30 天收益率')
         && html.includes('近 30 天盈亏（USD）')],
+      ['卡片含近 90 天指标与名次', html.includes('近 90 天收益率') && html.includes('近 90 天盈亏（USD）')
+        && html.includes('class="lead-rank')],
+      ['排序栏 4 维度与升降序', ['data-sort-key="roi30"', 'data-sort-key="roi90"', 'data-sort-key="pnl30"',
+        'data-sort-key="pnl90"', 'id="leader-sort-dir"', 'id="leader-sort-keys"'].every((x) => html.includes(x))],
+      ['视图切换（卡片 / 对比表）', html.includes('data-leader-view="cards"') && html.includes('data-leader-view="table"')],
+      ['停用 / 资料不足置底分组', html.includes('class="group-sep"')]
+        || !html.includes('资料不足'),
     ],
   },
   {
@@ -450,6 +470,130 @@ async function checkInteractions() {
       })()`);
       check('交互 · 切回 DC 频道数据源并恢复频道卡片', Boolean(backDc), backDc || '超时');
 
+      // 1c) 带单员广场交互式排序：4 维度 / 升降序 / 对比表 / 置底组 / 偏好记忆（用户 2026-12-25 确认方案）
+      const sortRaw = await evaluate(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const readOrder = (metricLabel) => [...document.querySelectorAll('#main .lead-card')].map((c) => {
+          const dt = [...c.querySelectorAll('dt')].find((d) => d.textContent.includes(metricLabel));
+          const t = (dt?.nextElementSibling?.textContent || '').trim();
+          const n = parseFloat(t.replace(/[+,%$\\s]/g, ''));
+          return {
+            name: c.querySelector('h2')?.textContent?.trim() || '',
+            rank: c.querySelector('.lead-rank')?.textContent?.trim() || '',
+            v: Number.isFinite(n) ? n : null,
+          };
+        });
+        const shape = (arr) => {
+          const seenNull = arr.findIndex((x) => x.v === null);
+          const nums = seenNull === -1 ? arr : arr.slice(0, seenNull);
+          return {
+            n: arr.length,
+            desc: nums.every((x, i) => i === 0 || nums[i - 1].v >= x.v),
+            asc: nums.every((x, i) => i === 0 || nums[i - 1].v <= x.v),
+            nullsLast: seenNull === -1 || arr.slice(seenNull).every((x) => x.v === null),
+            topRank: arr[0]?.rank || '',
+            restRanks: arr.filter((x) => x.v === null).map((x) => x.rank),
+            valid: nums.length,
+            rest: arr.length - nums.length,
+          };
+        };
+        const activeKey = () => document.querySelector('#leader-sort-keys button[aria-pressed="true"]')?.dataset.sortKey || '';
+        const dirText = () => document.getElementById('leader-sort-dir')?.textContent?.trim() || '';
+        const clickKey = async (k) => { document.querySelector('#leader-sort-keys [data-sort-key="' + k + '"]')?.click(); await wait(280); };
+        const out = {};
+
+        await clickKey('roi90');
+        const o90 = readOrder('90 天收益率');
+        out.roi90 = { ...shape(o90), key: activeKey(), dir: dirText() };
+        await clickKey('roi90');
+        const o90a = readOrder('90 天收益率');
+        out.roi90asc = { ...shape(o90a), key: activeKey(), dir: dirText() };
+        await clickKey('pnl30');
+        const p30 = readOrder('30 天盈亏');
+        out.pnl30 = { ...shape(p30), key: activeKey(), descText: document.querySelector('.page-head p.hint')?.textContent || '' };
+        // 搜索 + 清除筛选不改排序偏好
+        const inp = document.getElementById('lead-search');
+        inp.value = p30[0]?.name || '';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(280);
+        const filteredCards = document.querySelectorAll('#main .lead-card').length;
+        document.getElementById('clear-filters')?.click();
+        await wait(280);
+        out.searchClear = {
+          filteredCards,
+          restoredCards: document.querySelectorAll('#main .lead-card').length,
+          savedKey: JSON.parse(localStorage.getItem('ltrade.leadersSort') || 'null')?.key || '',
+        };
+        await clickKey('pnl90');
+        out.pnl90 = { ...shape(readOrder('90 天盈亏')), key: activeKey() };
+
+        document.querySelector('[data-leader-view="table"]')?.click();
+        await wait(320);
+        const rows = [...document.querySelectorAll('#main .leader-table-panel tbody tr')].filter((tr) => !tr.classList.contains('sep'));
+        const savedTable = JSON.parse(localStorage.getItem('ltrade.leadersSort') || 'null') || {};
+        out.table = {
+          rows: rows.length,
+          headers: document.querySelectorAll('#main .leader-table-panel thead .th-sort[data-sort-key]').length,
+          sep: Boolean(document.querySelector('#main .leader-table-panel tr.sep')),
+          cardsHidden: document.querySelectorAll('#main .lead-card').length === 0,
+          savedView: savedTable.view || '',
+        };
+        document.querySelector('#main .leader-table-panel thead .th-sort[data-sort-key="roi30"]')?.click();
+        await wait(320);
+        out.tableHead = {
+          key: activeKey(),
+          on: document.querySelector('#main .leader-table-panel thead .th-sort.on')?.dataset.sortKey || '',
+          dir: dirText(),
+        };
+        return JSON.stringify(out);
+      })()`);
+      const sr = sortRaw ? JSON.parse(sortRaw) : null;
+      check('交互 · 排序切到近 90 天收益率（降序 + 名次重算 + 置底组）',
+        Boolean(sr && sr.roi90.n === expectedLeads && sr.roi90.key === 'roi90' && sr.roi90.desc && sr.roi90.nullsLast
+          && sr.roi90.valid >= 1 && sr.roi90.topRank === '#1' && sr.roi90.restRanks.every((r) => r === '—')),
+        sr ? `有效=${sr.roi90.valid} 置底=${sr.roi90.rest} top=${sr.roi90.topRank}` : '未取到');
+      check('交互 · 再次点击当前维度切换升序（置底组仍在组末）',
+        Boolean(sr && sr.roi90asc.key === 'roi90' && sr.roi90asc.asc && sr.roi90asc.nullsLast && sr.roi90asc.dir.includes('从低到高')),
+        sr ? `方向=${sr.roi90asc.dir}` : '未取到');
+      check('交互 · 排序切到近 30 天盈亏（降序 + 副标题同步）',
+        Boolean(sr && sr.pnl30.key === 'pnl30' && sr.pnl30.desc && sr.pnl30.nullsLast
+          && sr.pnl30.descText.includes('近 30 天盈亏由高到低排序')),
+        sr ? `有效=${sr.pnl30.valid} 置底=${sr.pnl30.rest}` : '未取到');
+      check('交互 · 搜索命中后清除筛选不重置排序偏好',
+        Boolean(sr && sr.searchClear.filteredCards >= 1 && sr.searchClear.filteredCards <= expectedLeads
+          && sr.searchClear.restoredCards === expectedLeads && sr.searchClear.savedKey === 'pnl30'),
+        sr ? `命中=${sr.searchClear.filteredCards} 恢复=${sr.searchClear.restoredCards} key=${sr.searchClear.savedKey}` : '未取到');
+      check('交互 · 排序切到近 90 天盈亏（降序 + 置底组）',
+        Boolean(sr && sr.pnl90.key === 'pnl90' && sr.pnl90.desc && sr.pnl90.nullsLast),
+        sr ? `有效=${sr.pnl90.valid} 置底=${sr.pnl90.rest}` : '未取到');
+      check('交互 · 切换到对比表视图（全量行 + 4 个可排序表头 + 置底分隔行）',
+        Boolean(sr && sr.table.rows === expectedLeads && sr.table.headers === 4 && sr.table.sep
+          && sr.table.cardsHidden && sr.table.savedView === 'table'),
+        sr ? `行=${sr.table.rows} 表头=${sr.table.headers} 分隔行=${sr.table.sep}` : '未取到');
+      check('交互 · 点击对比表指标表头改排序（近 30 天收益率降序）',
+        Boolean(sr && sr.tableHead.key === 'roi30' && sr.tableHead.on === 'roi30' && sr.tableHead.dir.includes('从高到低')),
+        sr ? `key=${sr.tableHead.key} on=${sr.tableHead.on} ${sr.tableHead.dir}` : '未取到');
+
+      // 偏好记忆：刷新后恢复上次排序（pnl90 升序）与对比表视图
+      await evaluate(`localStorage.setItem('ltrade.leadersSort', JSON.stringify({ key: 'pnl90', dir: 'asc', view: 'table' })), true`);
+      await evaluate(`location.reload(), true`);
+      const restored = await waitFor(`(() => {
+        const active = document.querySelector('#leader-sort-keys button[aria-pressed="true"]')?.dataset.sortKey;
+        const rows = document.querySelectorAll('#main .leader-table-panel tbody tr').length;
+        const dir = document.getElementById('leader-sort-dir')?.textContent?.trim() || '';
+        return active === 'pnl90' && rows >= ${expectedLeads} && dir.includes('从低到高')
+          ? JSON.stringify({ active, rows, dir }) : '';
+      })()`);
+      check('交互 · 排序维度 / 升降序 / 视图写入 localStorage 并在刷新后恢复',
+        Boolean(restored), restored || '超时未恢复');
+
+      // 还原默认偏好（近 30 天收益率降序 · 卡片），避免影响后续用例
+      await evaluate(`localStorage.removeItem('ltrade.leadersSort'), true`);
+      await evaluate(`location.reload(), true`);
+      const resetPrefs = await waitFor(`document.querySelectorAll('#main .lead-card').length === ${expectedLeads}
+        && document.querySelector('#leader-sort-keys button[aria-pressed="true"]')?.dataset.sortKey === 'roi30' ? 'ok' : ''`);
+      check('交互 · 清除排序偏好后恢复默认（近 30 天收益率降序 · 卡片）', resetPrefs === 'ok');
+
       // 2) 即时信号：切换带单员下拉
       await goto(`${BASE}/#/signals`);
       const signalReady = await waitFor(`document.querySelectorAll('.signal-item').length > 0 ? 'ok' : ''`);
@@ -664,7 +808,8 @@ async function checkPnlColors() {
         for (const card of document.querySelectorAll('.lead-card')) {
           const path = card.querySelector('.lead-trend svg path[fill="none"]');
           if (!path) continue;
-          const dt = [...card.querySelectorAll('dt')].find((d) => d.textContent.includes('天收益率'));
+          const dt = [...card.querySelectorAll('dt')].find((d) => d.textContent.includes('90 天收益率'))
+            || [...card.querySelectorAll('dt')].find((d) => d.textContent.includes('天收益率'));
           const t = (dt?.nextElementSibling?.textContent || '').trim();
           if (!/^[+-]/.test(t)) continue;
           checked++;

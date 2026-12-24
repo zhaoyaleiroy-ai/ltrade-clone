@@ -94,6 +94,28 @@ test('全站盈亏配色为国内习惯：赚钱红 / 亏钱绿', async () => {
   assert.doesNotMatch(js, /class="hint loss"/);
 });
 
+test('带单员广场交互式排序：4 维度 / 升降序 / 对比表 / 偏好记忆（静态契约）', async () => {
+  const js = await (await fetch(`${base}/app.js`)).text();
+  const css = await (await fetch(`${base}/styles.css`)).text();
+  assert.match(js, /LEADER_SORT_KEYS, leaderMetricOf, sortLeadersByMetric, isLeaderDivergent, mergeLeaderWindows/);
+  assert.match(js, /const LEADER_SORT_STORAGE = 'ltrade\.leadersSort'/);
+  assert.ok(js.includes('/api/dc/account-leaders?${qs}&days=30') && js.includes('/api/dc/account-leaders?${qs}&days=90'));
+  assert.ok(js.includes('sortLeadersByMetric(filtered, sortKey, sortDir)'));
+  assert.ok(js.includes('data-leader-view="cards"') && js.includes('data-leader-view="table"'));
+  assert.ok(js.includes('id="leader-sort-dir"') && js.includes('id="leader-sort-keys"'));
+  assert.ok(js.includes('class="group-sep"') && js.includes('class="lead-rank'));
+  assert.ok(js.includes('30/90 天背离') && js.includes('panel leader-table-panel'));
+  assert.ok(js.includes("state.leaderSort.dir = 'desc'") && js.includes('persistLeaderSort()'));
+  // 切换排序 / 视图不影响搜索与持仓筛选；清除筛选不重置排序偏好
+  assert.ok(js.includes("if (btn.dataset.sortKey)") && js.includes("if (btn.dataset.leaderView)"));
+  assert.match(css, /\.sort-bar\s*\{[^}]*position:\s*sticky/);
+  assert.match(css, /\.lead-trend\s*\{[^}]*inline-size:\s*7rem/);
+  assert.match(css, /\.lead-rank\.top\s*\{\s*color:\s*var\(--accent\)/);
+  assert.match(css, /\.group-sep\s*\{[^}]*grid-column:\s*1 \/ -1/);
+  assert.match(css, /\.th-sort\.on\s*\{\s*color:\s*var\(--accent\)/);
+  assert.ok(css.includes('.leader-table-panel') && css.includes('.name-cell'));
+});
+
 test('未知路径回退首页（Hash 路由 SPA）', async () => {
   const res = await fetch(`${base}/leaders`);
   assert.equal(res.status, 200);

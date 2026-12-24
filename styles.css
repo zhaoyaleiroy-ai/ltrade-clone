@@ -148,7 +148,7 @@ dd { margin: 0; font-size: .84rem; font-weight: 680; font-variant-numeric: tabul
 .lead-open dd { font-size: 1.1rem; }
 .lead-stats { padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
 .lead-meta { padding-block-start: .4rem; }
-.lead-trend { margin: 0; inline-size: 8.5rem; }
+.lead-trend { margin: 0; inline-size: 7rem; } /* 原版 8.5rem：为让 4 个 30/90 天指标在 1280 宽卡片里两两并排，收窄 1.5rem（用户 2026-12-25 确认的方案） */
 .lead-trend svg { display: block; inline-size: 100%; block-size: 2.6rem; }
 .lead-trend figcaption { font-size: .68rem; color: var(--muted); text-align: end; }
 .lead-symbols { display: flex; flex-wrap: wrap; gap: .3rem; list-style: none; margin: .45rem 0 0; padding: 0; }
@@ -209,3 +209,43 @@ details.faq-item p { color: var(--muted); font-size: .88rem; margin-block-start:
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem; }
 .footer-top { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; }
 .footer-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; font-size: .84rem; }
+
+/* 带单员广场交互式排序（DC 模式，用户 2026-12-25 确认方案）：沿用站内原版筛选 pill / source-switch / table / panel 样式 */
+.sort-bar { position: sticky; inset-block-start: 0; z-index: 8; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem;
+  margin-inline: calc(-1 * clamp(.875rem, 2.8vw, 2.5rem)); padding: .5rem clamp(.875rem, 2.8vw, 2.5rem);
+  margin-block-end: .8rem; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(8px); }
+.sort-label { color: var(--muted); font-size: .84rem; white-space: nowrap; }
+.sort-dir { min-block-size: 2.2rem; padding-inline: .7rem; border-radius: 999px; font-size: .8rem; white-space: nowrap; }
+.sort-spacer { flex: 1 1 auto; }
+.sort-view { display: inline-flex; align-items: center; gap: .4rem; }
+.sort-view .hint { white-space: nowrap; }
+/* 当前排序指标：只在原版 dl 的 dt 上着色并加箭头，不改动结构 / 字号 */
+.lead-open dt.is-sorted { color: var(--accent); font-weight: 650; }
+.sort-arrow { font-style: normal; font-size: .68rem; margin-inline-start: .1rem; }
+/* 名次：跟在频道名与标签同一行末尾 */
+.lead-rank { font-size: .76rem; font-weight: 750; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lead-rank.top { color: var(--accent); }
+.lead-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.lead-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-block-start: .25rem; }
+.lead-status-row .lead-status { margin-block-start: 0; }
+/* 停用 / 资料不足分隔线：固定置底分组 */
+.group-sep { grid-column: 1 / -1; display: flex; align-items: center; gap: .65rem; margin-block-start: .35rem;
+  font-size: .78rem; font-weight: 650; color: var(--muted); }
+.group-sep::before, .group-sep::after { content: ""; flex: 1; block-size: 1px; background: var(--line); }
+/* 对比表：原版 table 放进 panel */
+.leader-table-panel > .hint { margin-block-end: .6rem; }
+.th-sort { border: 0; background: transparent; padding: 0; min-block-size: 0; color: inherit; font: inherit; font-weight: 650;
+  display: inline-flex; align-items: center; gap: .25rem; }
+.th-sort:hover { color: var(--ink); background: transparent; border-color: transparent; }
+.th-sort.on { color: var(--accent); }
+.th-sort .arrow { font-size: .7rem; opacity: .6; }
+.th-sort.on .arrow { opacity: 1; }
+.rank-cell { color: var(--muted); font-weight: 750; }
+.rank-cell.top { color: var(--accent); }
+.name-cell { white-space: normal; min-inline-size: 11rem; }
+.name-cell .sub { font-size: .7rem; color: var(--muted); }
+tr.sep td { color: var(--muted); font-size: .75rem; font-weight: 650; background: var(--bg); }
+.tbl-cta { min-block-size: 1.9rem; padding-inline: .5rem; font-size: .76rem; border-radius: .4rem; }
+@media (max-width: 640px) {
+  .sort-bar { position: static; margin-inline: 0; padding-inline: 0; background: none; backdrop-filter: none; }
+}

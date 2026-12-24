@@ -1,6 +1,8 @@
 // LTrade Clone — 独立实现的 Hash 路由 SPA
 // 仅读取同源代理的公开只读接口，按目标站页面的结构、术语与交互口径展示。
-import { sortLeadersByRoi } from './leader-sort.mjs';
+import {
+  sortLeadersByRoi, LEADER_SORT_KEYS, leaderMetricOf, sortLeadersByMetric, isLeaderDivergent, mergeLeaderWindows,
+} from './leader-sort.mjs';
 import { withOpenedTime, operationTimeOf } from './action-times.mjs';
 
 const SAMPLE = {
@@ -18,6 +20,20 @@ const initialMode = (() => {
 const initialAccount = (() => {
   try { return localStorage.getItem('ltrade.account') || ''; } catch { return ''; }
 })();
+// 带单员广场（DC 模式）排序与视图偏好：记住上次选择（用户 2026-12-25 确认方案），清除筛选不影响它
+const LEADER_SORT_STORAGE = 'ltrade.leadersSort';
+const initialLeaderSort = (() => {
+  const fallback = { key: 'roi30', dir: 'desc', view: 'cards' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(LEADER_SORT_STORAGE) || 'null');
+    if (!saved) return fallback;
+    return {
+      key: LEADER_SORT_KEYS[saved.key] ? saved.key : fallback.key,
+      dir: saved.dir === 'asc' ? 'asc' : 'desc',
+      view: saved.view === 'table' ? 'table' : 'cards',
+    };
+  } catch { return fallback; }
+})();
 
 const state = {
   mode: initialMode, // 'dc' = DC forward 频道（每频道一位带单员）；'ltrade' = 目标站公开数据
@@ -33,6 +49,7 @@ const state = {
   perf: new Map(),
   search: '',
   holdingFilter: new Set(), // key: SYMBOL:LONG|SHORT
+  leaderSort: initialLeaderSort, // 带单员广场（DC 模式）排序维度 / 升降序 / 视图
   signalLead: 'all',
   analysisLead: '',
   analysisDetail: null,
@@ -124,6 +141,11 @@ const fmtSignedPct = (v) => {
 };
 const sideClass = (s) => String(s).toLowerCase() === 'short' ? 'short' : 'long';
 const actionLabel = (a) => ({ BUY: 'Buy', SELL: 'Sell' }[a] || a || '—');
+const fmtSignedNum = (v) => `${Number(v) >= 0 ? '+' : ''}${fmtNum(v)}`;
+
+function persistLeaderSort() {
+  try { localStorage.setItem(LEADER_SORT_STORAGE, JSON.stringify(state.leaderSort)); } catch { /* ignore */ }
+}
 
 async function api(path) {
   let res;
@@ -497,12 +519,13 @@ const shortContract = (c) => {
 };
 
 // 带单员广场卡片（DC 模式）：所选长桥模拟盘账户 × 频道真实订单口径（与带单员分析同源）
-function realLeadCard(lead) {
+// rank = 当前排序名次（置底组为 null）；sortKey / sortDir = 当前排序维度与方向（仅用于高亮对应指标标题 dt）
+function realLeadCard(lead, rank, sortKey = 'roi30', sortDir = 'desc') {
   const days = lead.days || 30;
   const historyDays = lead.historyDays || 90;
   const pnl = (lead.holdings || []).reduce((sum, h) => sum + Number(h.pnl || 0), 0);
-  const roi = lead.enabled === false ? null : lead.roi;
-  const tone = (roi ?? 0) > 0 ? 'ok' : '';
+  const roi30 = leaderMetricOf(lead, 'roi30');
+  const tone = (roi30 ?? 0) > 0 ? 'ok' : '';
   const monogram = Array.from(lead.name || '?')[0] || '?';
   const holdings = lead.holdings || [];
   const syms = holdings.map((h) => {
@@ -515,10 +538,25 @@ function realLeadCard(lead) {
       <span class="pos-side">${s === 'SHORT' ? '空' : '多'}</span></button></li>`;
   }).join('');
   const pts = (lead.points || []).map((p) => [p[0], p[1] * 100]);
+  // 曲线展示「近 90 天权益曲线」，颜色按近 90 天收益率正负（缺失时回退 30 天 / 盈亏）
   const trend = pts.length >= 2
-    ? `<figure class="lead-trend">${svgLine(pts, { color: trendColor(roi ?? lead.pnl ?? 0) })}
+    ? `<figure class="lead-trend">${svgLine(pts, { color: trendColor(leaderMetricOf(lead, 'roi90') ?? roi30 ?? lead.pnl ?? 0) })}
         <figcaption>近 ${historyDays} 天权益曲线 · 累计收益率</figcaption></figure>`
     : '';
+  const arrow = sortDir === 'asc' ? '↑' : '↓';
+  const metricItem = (key, label) => {
+    const v = leaderMetricOf(lead, key);
+    const active = sortKey === key;
+    const txt = v == null ? '—' : (LEADER_SORT_KEYS[key].kind === 'pct' ? fmtPct(v) : fmtSignedNum(v));
+    return `<div><dt class="${active ? 'is-sorted' : ''}">${label}${active ? `<i class="sort-arrow" aria-hidden="true">${arrow}</i>` : ''}</dt><dd class="${v == null ? '' : pnlClass(v)}">${txt}</dd></div>`;
+  };
+  const off = lead.enabled === false;
+  const insufficient = !off && roi30 == null && leaderMetricOf(lead, 'roi90') == null;
+  const status = off
+    ? '<span class="chip lead-status"><i class="status-dot" aria-hidden="true"></i><span>未启用</span></span>'
+    : insufficient
+      ? '<span class="chip warn lead-status"><i class="status-dot" aria-hidden="true"></i><span>资料不足</span></span>'
+      : '<span class="chip lead-status ok"><i class="status-dot" aria-hidden="true"></i><span>信号同步</span></span>';
   const hasData = Number(lead.trades) > 0 && Number(lead.invested) > 0;
   const hasWin = hasData && lead.winRate !== null && lead.winRate !== undefined && Number.isFinite(Number(lead.winRate));
   const hasDd = hasData && lead.drawdown !== null && lead.drawdown !== undefined && Number.isFinite(Number(lead.drawdown));
@@ -527,19 +565,27 @@ function realLeadCard(lead) {
     <header>
       <span class="lead-monogram" aria-hidden="true">${esc(monogram)}</span>
       <div>
-        <div class="row" style="gap:.35rem"><h2>${esc(lead.name)}</h2>
+        <div class="lead-title-row">
+          <h2>${esc(lead.name)}</h2>
           ${lead.guild ? `<span class="chip">${esc(lead.guild)}</span>` : ''}
-          ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公开</span>' : ''}</div>
+          ${lead.portfolioType === 'PUBLIC' ? '<span class="chip">公开</span>' : ''}
+          <span class="lead-rank${rank && rank <= 3 ? ' top' : ''}" title="当前排序名次">${rank ? `#${rank}` : '—'}</span>
+        </div>
         <p class="lead-card-id">频道 ${esc(lead.id)}</p>
-        <span class="chip lead-status ok"><i class="status-dot"></i><span>${lead.enabled === false ? '未启用' : '信号同步'}</span></span>
+        <div class="lead-status-row">
+          ${status}
+          ${isLeaderDivergent(lead) ? '<span class="chip warn" title="近 30 天与近 90 天收益率方向相反">30/90 天背离</span>' : ''}
+        </div>
       </div>
     </header>
     <div>
       <div class="lead-performance">
         <dl class="lead-open">
+          ${metricItem('roi30', `近 ${days} 天收益率`)}
+          ${metricItem('pnl30', `近 ${days} 天盈亏（USD）`)}
+          ${metricItem('roi90', '近 90 天收益率')}
+          ${metricItem('pnl90', '近 90 天盈亏（USD）')}
           <div><dt>持仓损益（USD）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
-          <div><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(roi)}">${fmtPct(roi)}</dd></div>
-          <div><dt>近 ${days} 天盈亏（USD）</dt><dd class="${pnlClass(lead.pnl)}">${hasData ? `${Number(lead.pnl) >= 0 ? '+' : ''}${fmtNum(lead.pnl)}` : '—'}</dd></div>
         </dl>
         ${trend}
       </div>
@@ -565,6 +611,63 @@ function realLeadCard(lead) {
   </article>`;
 }
 
+// 对比表表头（4 个指标列可点击排序，沿用原版表格样式）
+function leaderSortTh(key, sortKey, sortDir) {
+  const active = sortKey === key;
+  const arrow = active ? (sortDir === 'asc' ? '↑' : '↓') : '↕';
+  return `<th><button type="button" class="th-sort${active ? ' on' : ''}" data-sort-key="${key}" aria-pressed="${active}"
+    title="按${LEADER_SORT_KEYS[key].label}排序">${LEADER_SORT_KEYS[key].label}<span class="arrow" aria-hidden="true">${arrow}</span></button></th>`;
+}
+
+// 对比表行：4 个指标 + 回撤 / 胜率 / 成交（均为现有接口字段）+ 名次与背离/停用标记
+function leaderTableRow({ lead, rank }, sortKey) {
+  const off = lead.enabled === false;
+  const roi30 = leaderMetricOf(lead, 'roi30');
+  const insufficient = !off && roi30 == null && leaderMetricOf(lead, 'roi90') == null;
+  const flags = [
+    isLeaderDivergent(lead) ? '<span class="chip warn">30/90 天背离</span>' : '',
+    off ? '<span class="chip">未启用</span>' : (insufficient ? '<span class="chip warn">资料不足</span>' : ''),
+  ].filter(Boolean).join(' ');
+  const cell = (key) => {
+    const v = leaderMetricOf(lead, key);
+    const txt = v == null ? '—' : (LEADER_SORT_KEYS[key].kind === 'pct' ? fmtPct(v) : fmtSignedNum(v));
+    return `<td class="${v == null ? '' : pnlClass(v)}">${txt}</td>`;
+  };
+  const dd = lead.drawdown;
+  const hasDd = dd !== null && dd !== undefined && Number.isFinite(Number(dd));
+  const hasWin = lead.winRate !== null && lead.winRate !== undefined && Number.isFinite(Number(lead.winRate));
+  const hasTrades = Number(lead.trades) > 0;
+  return `<tr>
+    <td class="rank-cell${rank && rank <= 3 ? ' top' : ''}">${rank ? `#${rank}` : '—'}</td>
+    <td class="name-cell"><b>${esc(lead.name)}</b>${flags ? ` ${flags}` : ''}
+      <div class="sub">${lead.guild ? `${esc(lead.guild)} · ` : ''}${esc(lead.id)}</div></td>
+    ${cell('roi30')}${cell('roi90')}${cell('pnl30')}${cell('pnl90')}
+    <td class="${hasDd ? 'loss' : ''}">${hasDd ? (Number(dd) < 0 ? fmtPct(Number(dd), 1) : '0.00%') : '—'}</td>
+    <td>${hasTrades && hasWin ? fmtPct(lead.winRate, 1) : '—'}</td>
+    <td>${hasTrades ? `${fmtInt(lead.trades)} 笔` : '—'}</td>
+    <td>${(lead.holdings || []).length ? `${lead.holdings.length} 个` : '空仓'}</td>
+    <td><a class="lead-cta tbl-cta" href="#/analysis?lead=${encodeURIComponent(lead.id)}">分析 →</a></td>
+  </tr>`;
+}
+
+function leaderTableHtml(sorted, sortKey, sortDir) {
+  const rows = sorted.valid.map((r) => leaderTableRow(r, sortKey)).join('');
+  const sep = sorted.rest.length
+    ? `<tr class="sep"><td colspan="11">停用 / 资料不足 · 不参与排序（置底）</td></tr>${sorted.rest.map((r) => leaderTableRow(r, sortKey)).join('')}`
+    : '';
+  return `<section class="panel leader-table-panel">
+    <p class="hint">点击任意指标表头即按该指标排序，再点一次切换升降序。</p>
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th>名次</th><th>频道</th>
+        ${leaderSortTh('roi30', sortKey, sortDir)}${leaderSortTh('roi90', sortKey, sortDir)}${leaderSortTh('pnl30', sortKey, sortDir)}${leaderSortTh('pnl90', sortKey, sortDir)}
+        <th>最大回撤（90 天窗口）</th><th>胜率（近 30 天）</th><th>成交（近 30 天）</th><th>持仓</th><th>操作</th>
+      </tr></thead>
+      <tbody>${rows}${sep}</tbody>
+    </table></div>
+  </section>`;
+}
+
 function viewLeadersDc() {
   const account = state.account || '';
   const cached = state.accountLeaders && String(state.accountLeaders.account) === String(account) ? state.accountLeaders : null;
@@ -572,7 +675,13 @@ function viewLeadersDc() {
   const err = cached?.error || '';
   const all = data?.channels || [];
   const days = data?.days || 30;
+  const historyDays = data?.historyDays || 0;
   const loading = !data && !err;
+  const cfg = state.leaderSort || {};
+  const sortKey = LEADER_SORT_KEYS[cfg.key] ? cfg.key : 'roi30';
+  const sortDir = cfg.dir === 'asc' ? 'asc' : 'desc';
+  const view = cfg.view === 'table' ? 'table' : 'cards';
+  const sortMeta = LEADER_SORT_KEYS[sortKey];
   const filterKeys = new Map();
   for (const l of all) for (const h of l.holdings || []) {
     const key = `${h.symbol}:${String(h.side || '').toUpperCase()}`;
@@ -588,15 +697,38 @@ function viewLeadersDc() {
     }
     return true;
   });
-  // 停用/资料不足的频道 roi 为 null，由排序函数置于组末；其余按近 days 天收益率由高到低
-  const sorted = sortLeadersByRoi(filtered, new Map());
+  // 停用 / 所选窗口资料不足的频道进置底组，不参与排序（升序也不会翻到顶部）
+  const sorted = sortLeadersByMetric(filtered, sortKey, sortDir);
   const chips = [...filterKeys.values()].slice(0, 24).map((f) => `<button type="button"
     data-holding="${esc(f.key)}" aria-pressed="${state.holdingFilter.has(f.key)}">
     ${esc(shortContract(f.contract))} · ${String(f.side).toUpperCase() === 'SHORT' ? '空' : '多'}</button>`).join('');
-  const historyDays = data?.historyDays || 0;
+  const sortButtons = Object.entries(LEADER_SORT_KEYS).map(([k, m]) =>
+    `<button type="button" data-sort-key="${k}" aria-pressed="${sortKey === k}">${m.label}</button>`).join('');
+  const dirTxt = sortDir === 'desc' ? '由高到低' : '由低到高';
+  const emptyHint = loading ? '读取该账户真实订单绩效中…' : (all.length ? '没有符合条件的频道。' : '该账户暂无频道真实订单数据');
+  const cardsHtml = sorted.valid.map((r) => realLeadCard(r.lead, r.rank, sortKey, sortDir)).join('')
+    + (sorted.rest.length
+      ? `<div class="group-sep">停用 / 资料不足 · 不参与排序</div>${sorted.rest.map((r) => realLeadCard(r.lead, null, sortKey, sortDir)).join('')}`
+      : '');
+  const listHtml = view === 'table'
+    ? (filtered.length ? leaderTableHtml(sorted, sortKey, sortDir) : `<p class="hint">${emptyHint}</p>`)
+    : `<div class="lead-grid">${cardsHtml || `<p class="hint">${emptyHint}</p>`}</div>`;
   return `<div class="stack">
     <header class="page-head"><h1>带单员广场</h1>
-      <p class="hint">以 DC forward 频道为带单员维度，账户 ${esc(account || '—')} · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）· 依近 ${days} 天收益率由高到低排序，资料不足或停用频道列于组末。收益率 = 近 ${days} 天盈亏（已实现 + 窗口内开仓的当前持仓浮盈）÷ 近 ${days} 天开仓成本；持仓损益依平台实时行情标记价估算，未扣手续费。</p></header>
+      <p class="hint">以 DC forward 频道为带单员维度，账户 ${esc(account || '—')} · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）· 依${sortMeta.label}${dirTxt}排序，资料不足或停用频道列于组末。收益率 = 近 ${sortMeta.days} 天盈亏（已实现 + 窗口内开仓的当前持仓浮盈）÷ 近 ${sortMeta.days} 天开仓成本；持仓损益依平台实时行情标记价估算，未扣手续费。</p></header>
+    <div class="sort-bar" role="region" aria-label="排序设置">
+      <span class="sort-label">排序依据</span>
+      <div class="filter-chips" id="leader-sort-keys" role="radiogroup" aria-label="排序维度">${sortButtons}</div>
+      <button type="button" class="sort-dir" id="leader-sort-dir" aria-pressed="${sortDir === 'asc'}" aria-label="切换升降序">${sortDir === 'asc' ? '↑ 从低到高' : '↓ 从高到低'}</button>
+      <span class="sort-spacer"></span>
+      <div class="sort-view">
+        <span class="hint">视图</span>
+        <div class="source-switch" role="group" aria-label="视图切换">
+          <button type="button" data-leader-view="cards" aria-pressed="${view === 'cards'}">卡片</button>
+          <button type="button" data-leader-view="table" aria-pressed="${view === 'table'}">对比表</button>
+        </div>
+      </div>
+    </div>
     <div class="filter-bar">
       <input type="search" id="lead-search" placeholder="搜索频道名称 / ID / 服务器" value="${esc(state.search)}" aria-label="搜索频道">
       <span class="hint">依目前持仓筛选（可复选）</span>
@@ -606,10 +738,9 @@ function viewLeadersDc() {
     </div>
     <div class="filter-chips">${chips}</div>
     ${!loading && !chips ? '<p class="hint">该账户当前无持仓，暂无可按持仓方向筛选的标签。</p>' : ''}
-    <p class="hint">共 ${filtered.length} / ${all.length} 个频道${loading ? ' · 读取该账户真实订单绩效…' : ''}</p>
+    <p class="hint">共 ${filtered.length} / ${all.length} 个频道${loading ? ' · 读取该账户真实订单绩效…' : ''}${!loading && view === 'table' ? ' · 点击指标表头可改排序' : ''}</p>
     ${err ? `<section class="panel"><p class="hint error-text">读取账户真实订单绩效失败：${esc(err)}</p></section>` : ''}
-    <div class="lead-grid">${sorted.map(realLeadCard).join('')
-      || `<p class="hint">${loading ? '读取该账户真实订单绩效中…' : (all.length ? '没有符合条件的频道。' : '该账户暂无频道真实订单数据')}</p>`}</div>
+    ${listHtml}
   </div>`;
 }
 
@@ -1184,9 +1315,14 @@ async function loadAccountLeaders() {
     return;
   }
   try {
-    const data = await api(`/api/dc/account-leaders?account=${encodeURIComponent(account)}&days=30`);
+    // 并行取近 30 天与近 90 天两个窗口（同一接口同一算法，仅窗口不同），供 4 个排序维度共用
+    const qs = `account=${encodeURIComponent(account)}`;
+    const [d30, d90] = await Promise.all([
+      api(`/api/dc/account-leaders?${qs}&days=30`),
+      api(`/api/dc/account-leaders?${qs}&days=90`),
+    ]);
     if (!isDc() || state.account !== account) return;
-    state.accountLeaders = { account, data };
+    state.accountLeaders = { account, data: mergeLeaderWindows(d30, d90) };
   } catch (err) {
     if (!isDc() || state.account !== account) return;
     state.accountLeaders = { account, data: null, error: String(err.message || err) };
@@ -1243,6 +1379,27 @@ function bindEvents() {
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
+    if (btn.dataset.sortKey) {
+      const key = btn.dataset.sortKey;
+      if (!LEADER_SORT_KEYS[key]) return;
+      if (state.leaderSort.key === key) state.leaderSort.dir = state.leaderSort.dir === 'desc' ? 'asc' : 'desc';
+      else { state.leaderSort.key = key; state.leaderSort.dir = 'desc'; }
+      persistLeaderSort();
+      render();
+      return;
+    }
+    if (btn.dataset.leaderView) {
+      state.leaderSort.view = btn.dataset.leaderView === 'table' ? 'table' : 'cards';
+      persistLeaderSort();
+      render();
+      return;
+    }
+    if (btn.id === 'leader-sort-dir') {
+      state.leaderSort.dir = state.leaderSort.dir === 'desc' ? 'asc' : 'desc';
+      persistLeaderSort();
+      render();
+      return;
+    }
     if (btn.dataset.source) {
       if (state.mode === btn.dataset.source) return;
       state.mode = btn.dataset.source;
