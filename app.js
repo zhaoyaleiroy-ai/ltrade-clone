@@ -94,6 +94,12 @@ const mktPnlClass = (v) => Number(v) > 0 ? 'mkt-up' : Number(v) < 0 ? 'mkt-down'
 const CHART_UP = '#ff7b7b'; // 盈利/上涨红
 const CHART_DOWN = '#4fc48a'; // 亏损/下跌绿
 const trendColor = (v) => (Number(v) >= 0 ? CHART_UP : CHART_DOWN);
+// 最大回撤按亏损幅度展示为负值（公开接口返回正幅度，如 0.728 -> -72.8%）
+const fmtDrawdown = (v, d = 1) => {
+  if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
+  const n = Math.abs(Number(v));
+  return n === 0 ? '0.00%' : `-${(n * 100).toFixed(d)}%`;
+};
 const fmtUsd = (v, d = 2) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
   ? '—' : `$${fmtNum(v, d)}`;
 // 平均平仓价：最多 3 位小数，至少 2 位（$1.571 / $7.50 / $2.09）
@@ -290,7 +296,7 @@ function leadCard(lead) {
       <dl class="lead-stats" style="margin-block-start:.45rem">
         <div><dt>${dc ? `模拟权益（${cur}）` : '带单余额（USDT）'}</dt><dd>${fmtCompact(lead.balance)}</dd></div>
         <div><dt>胜率</dt><dd>${Number.isFinite(perf?.winRate) ? fmtPct(perf.winRate, 1) : '—'}</dd></div>
-        <div><dt>最大回撤</dt><dd class="loss">${Number.isFinite(perf?.drawdown) ? fmtPct(perf.drawdown, 1) : '—'}</dd></div>
+        <div><dt>最大回撤</dt><dd class="loss">${fmtDrawdown(perf?.drawdown, 1)}</dd></div>
       </dl>
       <dl class="lead-meta">
         ${dc ? `<div><dt>信号</dt><dd>${fmtInt(lead.signalsCount)} 笔</dd></div>
@@ -869,7 +875,7 @@ function viewAnalysis() {
         <div class="kpi"><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(perf?.roi)}">${fmtPct(perf?.roi)}</dd></div>
         <div class="kpi"><dt>盈亏（${cur}）</dt><dd class="${pnlClass(perf?.pnl)}">${fmtNum(perf?.pnl)}</dd></div>
         <div class="kpi"><dt>胜率</dt><dd>${fmtPct(perf?.winRate, 1)}</dd></div>
-        <div class="kpi"><dt>最大回撤</dt><dd class="loss">${fmtPct(perf?.drawdown, 1)}</dd></div>
+        <div class="kpi"><dt>最大回撤</dt><dd class="loss">${fmtDrawdown(perf?.drawdown, 1)}</dd></div>
       </dl>
       <h3>权益走势 · %</h3>
       <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: trendColor(perf?.pnl ?? 0), height: 180 })}</div>

@@ -88,6 +88,8 @@ test('全站盈亏配色为国内习惯：赚钱红 / 亏钱绿', async () => {
   assert.match(js, /const CHART_UP = '#ff7b7b'/);
   assert.match(js, /const CHART_DOWN = '#4fc48a'/);
   assert.match(js, /const trendColor = \(v\) => \(Number\(v\) >= 0 \? CHART_UP : CHART_DOWN\)/);
+  assert.match(js, /const fmtDrawdown = \(v, d = 1\) =>/);
+  assert.match(js, /fmtDrawdown\(perf\?\.drawdown, 1\)/);
   assert.match(js, /class="hint error-text"/);
   assert.doesNotMatch(js, /class="hint loss"/);
 });
