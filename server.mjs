@@ -247,31 +247,8 @@ async function getPublicData(reqUrl) {
 }
 
 const round6 = (v) => Math.round(v * 1e6) / 1e6;
-
-// 每日权益曲线（[ms, 累计收益率]）按时间窗口切片：保留窗口前最后一个点作为基准 + 窗口内各点
-function clipPointsByCutoff(points, cutoff) {
-  const arr = Array.isArray(points) ? points.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) : [];
-  if (!cutoff) return arr;
-  const kept = arr.filter((p) => Number(p[0]) >= cutoff);
-  const before = arr.filter((p) => Number(p[0]) < cutoff);
-  return before.length ? [before[before.length - 1], ...kept] : kept;
-}
-
-// 区间收益率：窗口起点收益率与最新收益率的比值 (1+期末)/(1+期初)-1；
-// 窗口内无基准点时以期初 0 为基准。资料不足（无曲线）返回 null。
-function roiOverCutoff(points, cutoff) {
-  const arr = Array.isArray(points) ? points.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[1]))) : [];
-  if (!arr.length) return null;
-  const last = Number(arr[arr.length - 1][1]);
-  let base = 0;
-  if (cutoff) {
-    const before = arr.filter((p) => Number(p[0]) < cutoff);
-    if (before.length) base = Number(before[before.length - 1][1]);
-  }
-  const denom = 1 + base;
-  if (!Number.isFinite(last) || !Number.isFinite(base) || denom <= 0) return null;
-  return round6((1 + last) / denom - 1);
-}
+// 与 longbridge_records_sync.py 的 OPT_RE 一致：长桥期权合约代码（如 SHOP261231C180000.US）
+const OPT_LP_RE = /^[A-Z0-9.]{1,6}\d{6}[CP]\d{4,7}\.US$/i;
 
 async function handleDc(reqUrl, res, method) {
   const sendJson = (status, obj, source = '') => {
@@ -383,7 +360,7 @@ async function handleDc(reqUrl, res, method) {
     }
     const acctAnalysis = (rdata.analysis || {})[account] || {};
     if (p === '/api/dc/account-leaders') {
-      // 带单员广场（DC 模式）：所选长桥模拟盘账户 × 各频道的真实订单绩效，按近 days 天收益率由高到低排序
+      // 带单员广场（DC 模式）：所选长桥模拟盘账户 × 各频道的真实订单绩效（近 days 天窗口）
       let days = 30;
       if (reqUrl.searchParams.has('days')) {
         days = Number(reqUrl.searchParams.get('days'));
@@ -404,12 +381,33 @@ async function handleDc(reqUrl, res, method) {
         const a = acctAnalysis[cid] || null;
         const summary = a?.summary || {};
         const metaLead = snapById.get(cid) || {};
-        const trades = Number(summary.trades) || 0;
-        const points = clipPointsByCutoff(a?.points || [], cut);
         const enabled = metaLead.enabled === undefined ? true : Boolean(metaLead.enabled);
-        const rawRoi = trades > 0 ? roiOverCutoff(a?.points || [], cut) : null;
-        const holdings = a?.holdings || [];
-        const lastTrade = (a?.trades || []).reduce((m, t) => Math.max(m, Number(t.time) || 0), 0);
+        const tradesAll = a?.trades || [];
+        const holdingsAll = a?.holdings || [];
+        const winHoldings = holdingsAll.filter((h) => Number(h.opened) >= cut);
+        const rounds = (a?.rounds || []).filter((r) => Number(r.closed) >= cut);
+        let costW = 0;
+        let realizedW = 0;
+        let tradesW = 0;
+        for (const t of tradesAll) {
+          const tm = Number(t.time) || 0;
+          if (tm < cut) continue;
+          tradesW += 1;
+          const qty = Number(t.qty) || 0;
+          const price = Number(t.price) || 0;
+          if (t.action === '开仓' || t.action === '加仓') {
+            const mult = OPT_LP_RE.test(String(t.lpSymbol || '')) ? 100 : 1;
+            costW += price * qty * mult;
+          } else {
+            realizedW += Number(t.realized) || 0;
+          }
+        }
+        const openPnlW = winHoldings.reduce((sum, h) => sum + (Number(h.pnl) || 0), 0);
+        const pnlW = realizedW + openPnlW;
+        const winsW = rounds.filter((r) => Number(r.realized) > 0).length;
+        const rawRoi = costW > 0 ? round6(pnlW / costW) : null;
+        const winRateW = rounds.length ? Math.round((winsW / rounds.length) * 10000) / 10000 : null;
+        const lastTrade = tradesAll.reduce((m, t) => Math.max(m, Number(t.time) || 0), 0);
         return {
           id: cid,
           name: String(metaLead.name || metaLead.discordName || ch.name || cid),
@@ -418,21 +416,21 @@ async function handleDc(reqUrl, res, method) {
           portfolioType: enabled ? 'PUBLIC' : 'PRIVATE',
           days,
           historyDays: Number(summary.windowDays || rdata.historyDays) || 0,
-          // 资料不足（该账户下无成交或曲线缺失）与停用频道：收益率置空，前端列于组末
+          // 资料不足（该账户近 days 天无开仓成本 / 无成交）与停用频道：收益率置空，前端列于组末
           roi: enabled ? rawRoi : null,
           roiAll: summary.roi ?? null,
-          pnl: Number(summary.pnl) || 0,
-          realized: Number(summary.realized) || 0,
-          unrealized: Number(summary.unrealized) || 0,
-          winRate: summary.winRate ?? null,
+          pnl: Math.round(pnlW * 100) / 100,
+          realized: Math.round(realizedW * 100) / 100,
+          unrealized: Math.round(openPnlW * 100) / 100,
+          winRate: winRateW,
           drawdown: summary.drawdown ?? null,
-          invested: Number(summary.invested) || 0,
-          trades,
-          rounds: Number(summary.rounds) || 0,
-          wins: Number(summary.wins) || 0,
-          openPositions: holdings.length,
-          holdings,
-          points,
+          invested: Math.round(costW * 100) / 100,
+          trades: tradesW,
+          rounds: rounds.length,
+          wins: winsW,
+          openPositions: holdingsAll.length,
+          holdings: holdingsAll,
+          points: a?.points || [],
           updatedAt: lastTrade || Number(meta.generatedAt) || 0,
         };
       });

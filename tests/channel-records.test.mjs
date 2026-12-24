@@ -176,23 +176,37 @@ test('带单员广场（DC 模式）：所选账户真实订单口径、30 天�
   const byId = Object.fromEntries(b.channels.map((c) => [c.id, c]));
   const lead = byId[SAMPLE_LEAD];
   assert.equal(lead.name, 'bi-期权-日内');
-  assert.equal(lead.trades, 16);
-  assert.equal(lead.pnl, 713);
-  assert.equal(lead.holdings.length, 2);
-  assert.equal(lead.rounds, 7);
-  assert.ok(lead.invested > 0);
-  // 近 30 天收益率：按 30 天前最后一个曲线点作基准的区间比值 (1+期末)/(1+期初)-1，不等同于 90 天全窗口 roi
-  assert.ok(lead.roi !== null && Number.isFinite(lead.roi));
-  assert.notEqual(lead.roi, lead.roiAll);
-  // 其余字段与带单员分析同一套真实订单口径
+  // 与带单员分析同一套真实订单数据，按近 30 天窗口重算：
+  // 收益率 = (窗口内已实现盈亏 + 窗口内开仓的当前持仓浮盈) ÷ 窗口内开仓成本（期权 ×100、正股 ×1）
   const ana = await (await fetch(`${base}/api/dc/account-analysis?lead=${SAMPLE_LEAD}&account=M14`)).json();
-  assert.equal(lead.pnl, ana.summary.pnl);
-  assert.equal(lead.realized, ana.summary.realized);
-  assert.equal(lead.unrealized, ana.summary.unrealized);
-  assert.equal(lead.winRate, ana.summary.winRate);
-  assert.equal(lead.drawdown, ana.summary.drawdown);
-  assert.equal(lead.trades, ana.summary.trades);
-  assert.deepEqual(lead.holdings, ana.holdings);
+  const cut = b.generatedAt - 30 * 86400000;
+  const optRe = /^[A-Z0-9.]{1,6}\d{6}[CP]\d{4,7}\.US$/i;
+  let costW = 0;
+  let realizedW = 0;
+  let tradesW = 0;
+  for (const t of ana.trades) {
+    if (Number(t.time) < cut) continue;
+    tradesW += 1;
+    if (t.action === '开仓' || t.action === '加仓') costW += t.price * t.qty * (optRe.test(String(t.lpSymbol || '')) ? 100 : 1);
+    else realizedW += t.realized;
+  }
+  const openPnlW = ana.holdings.filter((h) => Number(h.opened) >= cut).reduce((s, h) => s + h.pnl, 0);
+  const roundsW = ana.rounds.filter((r) => Number(r.closed) >= cut);
+  assert.ok(tradesW > 0 && costW > 0);
+  assert.equal(lead.trades, tradesW);
+  assert.equal(lead.invested, Math.round(costW * 100) / 100);
+  assert.equal(lead.pnl, Math.round((realizedW + openPnlW) * 100) / 100);
+  assert.equal(lead.realized, Math.round(realizedW * 100) / 100);
+  assert.equal(lead.unrealized, Math.round(openPnlW * 100) / 100);
+  assert.ok(Math.abs(lead.roi - (realizedW + openPnlW) / costW) < 1e-5);
+  assert.equal(lead.rounds, roundsW.length);
+  assert.equal(lead.wins, roundsW.filter((r) => r.realized > 0).length);
+  assert.equal(lead.winRate, roundsW.length ? Math.round((lead.wins / roundsW.length) * 10000) / 10000 : null);
+  assert.equal(lead.drawdown, ana.summary.drawdown, '最大回撤取历史窗口口径');
+  assert.equal(lead.roiAll, ana.summary.roi, '全窗口收益率保留供对照');
+  assert.deepEqual(lead.holdings, ana.holdings, '当前持仓仍为全部真实持仓（不限开仓时间）');
+  assert.ok(lead.points.length >= 2 && lead.points.length === ana.points.length);
+  assert.notEqual(lead.pnl, ana.summary.pnl, '窗口盈亏与全窗口累计盈亏口径不同');
   // 该账户无成交的频道视为资料不足：收益率置空，排序位于组末
   const missing = b.channels.filter((c) => c.trades === 0);
   assert.ok(missing.length >= 2);
@@ -206,7 +220,7 @@ test('带单员广场（DC 模式）：所选账户真实订单口径、30 天�
   const m2 = await (await fetch(`${base}/api/dc/account-leaders?account=M2&days=30`)).json();
   assert.equal(m2.account, 'M2');
   const leadM2 = m2.channels.find((c) => c.id === SAMPLE_LEAD);
-  assert.equal(leadM2.trades, 12);
+  assert.ok(leadM2.trades > 0);
   assert.notEqual(leadM2.pnl, lead.pnl);
   // 未传 account 默认首个账户；参数校验
   const def = await (await fetch(`${base}/api/dc/account-leaders`)).json();

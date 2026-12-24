@@ -146,7 +146,8 @@ const ROUTES = [
       ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1],
       ['全局账户下拉', /id="global-account"/.test(html)],
       ['长桥真实订单口径说明', html.includes('长桥模拟盘真实订单') && html.includes('账户 ')],
-      ['卡片为真实订单指标', html.includes('累计开仓成本（USD）') && html.includes('近 30 天收益率')],
+      ['卡片为真实订单指标', html.includes('近 30 天开仓成本（USD）') && html.includes('近 30 天收益率')
+        && html.includes('近 30 天盈亏（USD）')],
     ],
   },
   {

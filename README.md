@@ -64,8 +64,11 @@
   - 绩效口径：收益率 = 盈亏（已实现 + 持仓浮盈）÷ 累计开仓成本；胜率 = 已平仓回合中盈利回合占比；最大回撤按净值曲线（1 + 收益率）峰谷计算；权益走势为各交易日末 `累计盈亏 ÷ 累计开仓成本`；未扣手续费。
 - **带单员广场（`#/leaders`，DC 模式）**：以「全局账户 × 频道」的长桥模拟盘真实订单绩效为唯一数据源（不再使用 `dc-leads.json` 的频道模拟回放口径），切换 M2 / M14 / M21 时排名与卡片数字随之变化：
   - 排序：按「近 30 天收益率」由高到低；该账户下无成交（资料不足）或频道已停用（`enabled=false`）的置 `roi=null` 列于组末；纯函数沿用 `leader-sort.mjs`。
-  - 近 30 天收益率：`(1+期末累计收益率) ÷ (1+30 天前期初累计收益率) − 1`，取 `analysis[account][channel].points` 每日权益曲线在 `generatedAt − 30 天` 处切片（期初无基准点时以 0 为基准），不扣手续费。
-  - 卡片字段：持仓损益（真实持仓按平台实时行情标记价估算）、近 30 天收益率、近窗口（90 天）累计盈亏、累计开仓成本、胜率、最大回撤、成交笔数、已平仓回合、最新成交时间、当前持仓（真实持仓，可点选按持仓方向筛选）、近 30 天收益率走势（同一权益曲线切片）；与带单员分析同一套 FIFO / 到期归零口径。
+  - 近 30 天收益率：`近 30 天盈亏 ÷ 近 30 天开仓成本`（`generatedAt − 30 天` 窗口，基于与带单员分析同一份真实成交/持仓明细重算）：
+    - 近 30 天盈亏 = 窗口内已实现盈亏（`trades` 中减仓 / 平仓 / 到期动作的 `realized`）+ 窗口内开仓（`holding.opened ≥ 截止`）的当前持仓浮盈（真实持仓按平台实时行情标记价估算）；
+    - 近 30 天开仓成本 = 窗口内开仓 / 加仓动作的 `price × qty × 乘数`（期权 ×100、正股 ×1）；
+    - 不扣手续费；窗口内无开仓成本（无成交或仅有平仓）视为资料不足，收益率置空列于组末。
+  - 卡片字段：持仓损益（全部当前真实持仓）、近 30 天收益率、近 30 天盈亏、近 30 天开仓成本、近 30 天胜率（窗口内已平仓回合盈利占比）、最大回撤（90 天历史窗口）、成交笔数（近 30 天）、已平仓回合（近 30 天）、最新成交时间、当前持仓（真实持仓，可点选按持仓方向筛选）、历史权益曲线（90 天累计收益率）；与带单员分析同一套 FIFO / 到期归零口径。
   - 页面标题区明确标注「账户 X · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）」，响应头 `X-Data-Source` 跟随 `lb-records.json` 来源。
 - **即时信号（`#/signals`，DC 模式）**：展示所选长桥模拟盘账户在各频道的真实成交订单（开仓 / 加仓 / 减仓 / 平仓 / 到期，按成交时间倒序），支持频道筛选，与开仓记录/分析同源。
 - **同步脚本**：`scripts/longbridge_records_sync.py`（只读）：用 dc-forwarder 的模拟盘凭据调长桥「查询订单」接口（`today_orders` + `history_orders`，默认近 90 天）与真实持仓 `stock_positions()`，与 PG `member_fills.order_id` 精确对齐归属频道，按「同账户 + 同合约」真实成交价 FIFO 配对计算平仓均价、平仓明细、盈亏与账户分析（持仓、成交、已实现、已平、动作、权益曲线与核心绩效）；跳过实盘凭据与非 active 会员，单账户失败不影响其他账户（错误写入 `errors`）。输出原子替换到 `/opt/ltrade-clone/shared/lb-records.json`（含 `rows` 与 `analysis[account][channel]`）。
@@ -80,7 +83,7 @@
   | `GET /api/dc/accounts` | 长桥模拟盘账户列表 `accounts[]`（id/label/memberId/aaid）、`channels[]`、`generatedAt`、`historyDays`；无可用模拟盘账户时 503 |
   | `GET /api/dc/account-analysis?lead=<频道id>&account=<M2\|M14\|M21>` | 账户 × 频道分析：`summary`（realized/unrealized/pnl/roi/winRate/drawdown/invested/trades/rounds/wins/openPositions）、`points`（`[ms, 收益率小数]`）、`holdings`、`realized`、`trades`、`rounds`、`actions`；`lead` 非数字/账户不在列表 400，未知频道 404；无成交的频道 × 账户返回零值空结构 |
   | `GET /api/dc/account-trades?account=<M2\|M14\|M21>&lead=<可选频道id>` | 该账户在各频道的真实成交订单（按时间倒序），支持 `lead` 过滤；账户非法 400，未知频道 404 |
-  | `GET /api/dc/account-leaders?account=<M2\|M14\|M21>&days=<1..365，默认 30>` | 带单员广场（DC 模式）：所选账户 × 全部频道的真实订单绩效 `channels[]`（id/name/guild/enabled/roi=近 days 天收益率、pnl/realized/unrealized/winRate/drawdown/invested/trades/rounds/wins、holdings、points=近 days 天曲线切片、updatedAt）；无成交或停用频道 `roi=null`；账户非法 / days 非 1..365 整数 400 |
+  | `GET /api/dc/account-leaders?account=<M2\|M14\|M21>&days=<1..365，默认 30>` | 带单员广场（DC 模式）：所选账户 × 全部频道近 `days` 天窗口的真实订单绩效 `channels[]`（id/name/guild/enabled/roi=近 days 天盈亏 ÷ 近 days 天开仓成本、roiAll=全窗口 roi 对照、pnl/realized/unrealized（窗口口径）、winRate（窗口已平仓回合）、invested（窗口开仓成本）、trades/rounds/wins（窗口）、drawdown（历史窗口）、holdings=当前全部真实持仓、points=历史累计收益率曲线、historyDays、updatedAt）；无开仓成本或停用频道 `roi=null`；账户非法 / days 非 1..365 整数 400 |
   | `GET /api/dc/channel-records?lead=<频道id>&account=<M2\|M14\|M21>` | 该频道 × 账户的开仓明细 `rows`（按 `交易日(ET)` 倒序；每行含 `pnlPct` 盈亏率，旧数据文件缺该字段时服务端按 盈亏 ÷ 已平仓部分开仓成本 补齐）、`summary`（笔数 / 已平 / 已实现盈亏）、可选账户 `accounts`、`generatedAt`；`lead` 非数字或账户不在列表 400，未知频道 404 |
   | `POST /api/dc/records-refresh` | 主动刷新：同步执行 `longbridge_records_sync.py` 后重读数据文件；单飞防并发（进行中 409）、成功后 10s 冷却（`throttled:true`）、脚本失败 502；仅允许 POST（GET 405） |
 - **降级**：`lb-records.json` 不存在/损坏时回退随仓库样本 `data/dc/records-sample.json`；响应头 `X-Data-Source: longbridge-live | dc-sample`；离线模式（`LTRADE_OFFLINE=1`）下刷新接口返回 502 说明，不拉起长桥脚本。
@@ -121,7 +124,7 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 | 数据获取 | 前端直连同源接口 | Node 同源代理白名单转发 + 20s 缓存 + 样本回退 | 目标站公开接口无 `Access-Control-Allow-Origin`，浏览器跨域直连会被拦截；代理同时避免压测目标站 |
 | 盈亏颜色 | `--good:#82d8b8`（盈利/做多绿）、`--bad:#ff9a9e`（亏损/做空红） | 完全一致 | 目标站为币安 USDⓈ-M 永续合约口径（加密市场惯例），按唯一参照基准对齐 |
 | 带单员卡片「近 72 小时估算收益率」 | 目标站自研估算 | 以 `recentRealized` 近 72h 已实现 + `holdings` 标记价浮盈 ÷ `balance` 估算 | 仅能使用公开字段，口径为独立近似实现 |
-| 带单员广场排序 | 目标站「各组依近 72 小时估算收益率由高到低排序」（卡片同时展示近 30 天收益率） | `#/leaders` 按近 30 天收益率由高到低排序，资料不足 / 停用频道列于组末；纯函数 `leader-sort.mjs`。LTrade 公开数据源取 `/api/lead-performance` 的 `roi`；**DC 模式取所选全局账户 × 频道的长桥模拟盘真实订单绩效**（`/api/dc/account-leaders`：`(1+期末)/(1+30 天前期初)−1`，与带单员分析同源） | 用户明确要求「近 30 天收益率 就是按照 30 天收益率从高到低排序」，并于 2026-12-25 要求 DC 模式带单员广场跟随右上角全局账户、以长桥真实订单统计并标明「账户 X · 长桥模拟盘真实订单」 |
+| 带单员广场排序 | 目标站「各组依近 72 小时估算收益率由高到低排序」（卡片同时展示近 30 天收益率） | `#/leaders` 按近 30 天收益率由高到低排序，资料不足 / 停用频道列于组末；纯函数 `leader-sort.mjs`。LTrade 公开数据源取 `/api/lead-performance` 的 `roi`；**DC 模式取所选全局账户 × 频道的长桥模拟盘真实订单绩效**（`/api/dc/account-leaders`：近 30 天盈亏 ÷ 近 30 天开仓成本，与带单员分析同源） | 用户明确要求「近 30 天收益率 就是按照 30 天收益率从高到低排序」，并于 2026-12-25 要求 DC 模式带单员广场跟随右上角全局账户、以长桥真实订单统计并标明「账户 X · 长桥模拟盘真实订单」 |
 | 登录/实盘/管理功能 | 需注册登录、绑定 Binance API | 不实现 | 超出公开只读参照边界，按 `AGENTS.md` 铁律 2 禁止绕过鉴权 |
 | 文字与字体 | 繁体中文（`lang="zh-Hant-TW"`、`PingFang TC`/`Noto Sans TC`） | 全部中文简体（`lang="zh-Hans-CN"`、`PingFang SC`/`Noto Sans SC`/`Microsoft YaHei`） | 用户明确要求「以后的字体全部使用中文简体」，按 `AGENTS.md` 铁律 5 显式覆盖；外部接口返回的带单员名称原样保留 |
 | DC 频道数据源 | 目标站只有币安合约带单员维度，无 Discord 频道 | 右上角新增「DC 频道 / LTrade 公开」数据源切换，把用户自有 `dc-forwarder` 的每个订阅频道映射为一位带单员，复用同一套页面/字段 | 用户明确要求「一个频道即为一个带单员的维度」；默认数据源为 DC 频道，可切回目标站公开数据对照 |

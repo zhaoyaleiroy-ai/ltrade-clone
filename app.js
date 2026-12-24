@@ -508,9 +508,9 @@ function realLeadCard(lead) {
   const pts = (lead.points || []).map((p) => [p[0], p[1] * 100]);
   const trend = pts.length >= 2
     ? `<figure class="lead-trend">${svgLine(pts, { color: (roi ?? lead.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83' })}
-        <figcaption>近 ${days} 天收益率走势</figcaption></figure>`
+        <figcaption>近 ${historyDays} 天权益曲线 · 累计收益率</figcaption></figure>`
     : '';
-  const hasData = Number(lead.trades) > 0;
+  const hasData = Number(lead.trades) > 0 && Number(lead.invested) > 0;
   const hasWin = hasData && lead.winRate !== null && lead.winRate !== undefined && Number.isFinite(Number(lead.winRate));
   const hasDd = hasData && lead.drawdown !== null && lead.drawdown !== undefined && Number.isFinite(Number(lead.drawdown));
   const dd = Number(lead.drawdown);
@@ -530,18 +530,18 @@ function realLeadCard(lead) {
         <dl class="lead-open">
           <div><dt>持仓损益（USD）</dt><dd class="${pnlClass(pnl)}">${pnl >= 0 ? '+' : ''}${fmtNum(pnl)}</dd></div>
           <div><dt>近 ${days} 天收益率</dt><dd class="${pnlClass(roi)}">${fmtPct(roi)}</dd></div>
-          <div><dt>近 ${historyDays} 天累计盈亏（USD）</dt><dd class="${pnlClass(lead.pnl)}">${hasData ? `${Number(lead.pnl) >= 0 ? '+' : ''}${fmtNum(lead.pnl)}` : '—'}</dd></div>
+          <div><dt>近 ${days} 天盈亏（USD）</dt><dd class="${pnlClass(lead.pnl)}">${hasData ? `${Number(lead.pnl) >= 0 ? '+' : ''}${fmtNum(lead.pnl)}` : '—'}</dd></div>
         </dl>
         ${trend}
       </div>
       <dl class="lead-stats" style="margin-block-start:.45rem">
-        <div><dt>累计开仓成本（USD）</dt><dd>${hasData ? fmtNum(lead.invested) : '—'}</dd></div>
-        <div><dt>胜率</dt><dd>${hasWin ? fmtPct(lead.winRate, 1) : '—'}</dd></div>
-        <div><dt>最大回撤</dt><dd class="loss">${hasDd ? (dd < 0 ? fmtPct(dd, 1) : '0.00%') : '—'}</dd></div>
+        <div><dt>近 ${days} 天开仓成本（USD）</dt><dd>${hasData ? fmtNum(lead.invested) : '—'}</dd></div>
+        <div><dt>近 ${days} 天胜率</dt><dd>${hasWin ? fmtPct(lead.winRate, 1) : '—'}</dd></div>
+        <div><dt>最大回撤（${historyDays} 天窗口）</dt><dd class="loss">${hasDd ? (dd < 0 ? fmtPct(dd, 1) : '0.00%') : '—'}</dd></div>
       </dl>
       <dl class="lead-meta">
-        <div><dt>成交</dt><dd>${hasData ? `${fmtInt(lead.trades)} 笔` : '—'}</dd></div>
-        <div><dt>已平仓回合</dt><dd>${hasData ? `${fmtInt(lead.rounds)} 笔` : '—'}</dd></div>
+        <div><dt>成交（近 ${days} 天）</dt><dd>${hasData ? `${fmtInt(lead.trades)} 笔` : '—'}</dd></div>
+        <div><dt>已平仓回合（近 ${days} 天）</dt><dd>${hasData ? `${fmtInt(lead.rounds)} 笔` : '—'}</dd></div>
         <div><dt>最新成交</dt><dd>${hasData && lead.updatedAt ? fmtTime(lead.updatedAt) : '—'}</dd></div>
       </dl>
       <div>
@@ -587,7 +587,7 @@ function viewLeadersDc() {
   const historyDays = data?.historyDays || 0;
   return `<div class="stack">
     <header class="page-head"><h1>带单员广场</h1>
-      <p class="hint">以 DC forward 频道为带单员维度，账户 ${esc(account || '—')} · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）· 依近 ${days} 天收益率由高到低排序，资料不足或停用频道列于组末。收益率 = 权益曲线区间比值 (1+期末收益率)/(1+期初收益率)−1；持仓损益依平台实时行情标记价估算，未扣手续费。</p></header>
+      <p class="hint">以 DC forward 频道为带单员维度，账户 ${esc(account || '—')} · 长桥模拟盘真实订单（与带单员分析 / 开仓记录同源）· 依近 ${days} 天收益率由高到低排序，资料不足或停用频道列于组末。收益率 = 近 ${days} 天盈亏（已实现 + 窗口内开仓的当前持仓浮盈）÷ 近 ${days} 天开仓成本；持仓损益依平台实时行情标记价估算，未扣手续费。</p></header>
     <div class="filter-bar">
       <input type="search" id="lead-search" placeholder="搜索频道名称 / ID / 服务器" value="${esc(state.search)}" aria-label="搜索频道">
       <span class="hint">依目前持仓筛选（可复选）</span>
