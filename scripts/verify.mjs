@@ -609,9 +609,157 @@ async function checkInteractions() {
   }
 }
 
+// 全站盈亏配色回归（铁律 6 第 7 步）：赚钱红 / 亏钱绿，覆盖首页、总览、带单员广场、即时信号、带单员分析、开仓记录与 LTrade 公开数据源
+const COLOR_UP = 'rgb(255, 123, 123)';
+const COLOR_DOWN = 'rgb(79, 196, 138)';
+
+async function checkPnlColors() {
+  try {
+    await withCdp(async ({ evaluate, goto, waitFor, consoleErrors }) => {
+      const scanExpr = `(() => {
+        const up = '${COLOR_UP}', down = '${COLOR_DOWN}';
+        let total = 0, upCount = 0, downCount = 0, bad = 0;
+        for (const el of document.querySelectorAll('#main .gain, #main .loss, #main .mkt-up, #main .mkt-down')) {
+          const t = (el.textContent || '').trim();
+          if (!/^[+-]/.test(t)) continue;
+          total++;
+          const c = getComputedStyle(el).color;
+          if (t.startsWith('+')) { upCount++; if (c !== up) bad++; }
+          else { downCount++; if (c !== down) bad++; }
+        }
+        let dirLong = 0, dirShort = 0, dirBad = 0;
+        for (const el of document.querySelectorAll('#main .tag.long, #main .side.long, #main .pos-tag.long')) {
+          dirLong++; if (getComputedStyle(el).color !== up) dirBad++;
+        }
+        for (const el of document.querySelectorAll('#main .tag.short, #main .side.short, #main .pos-tag.short')) {
+          dirShort++; if (getComputedStyle(el).color !== down) dirBad++;
+        }
+        let borderLong = 0, borderShort = 0, borderBad = 0;
+        for (const el of document.querySelectorAll('#main .signal-item')) {
+          const short = el.classList.contains('short');
+          const c = getComputedStyle(el).borderLeftColor;
+          if (short) { borderShort++; if (c !== down) borderBad++; }
+          else { borderLong++; if (c !== up) borderBad++; }
+        }
+        return JSON.stringify({ total, upCount, downCount, bad, dirLong, dirShort, dirBad, borderLong, borderShort, borderBad });
+      })()`;
+      const scan = async () => {
+        const raw = await evaluate(scanExpr);
+        return raw ? JSON.parse(raw) : null;
+      };
+      const checkValues = (label, info, opts = {}) => {
+        const ok = Boolean(info && info.total >= 1 && info.bad === 0
+          && (!opts.both || (info.upCount >= 1 && info.downCount >= 1)));
+        check(label, ok, info ? `赚=${info.upCount} 亏=${info.downCount} 异常=${info.bad}` : '未取到');
+      };
+      const checkDirs = (label, info, opts = {}) => {
+        const ok = Boolean(info && info.dirBad === 0 && info.borderBad === 0
+          && (opts.needLong ? info.dirLong >= 1 : true)
+          && (opts.needSignal ? (info.borderLong + info.borderShort) >= 1 : true));
+        check(label, ok, info ? `多/买=${info.dirLong} 空/卖=${info.dirShort} 信号条=${info.borderLong + info.borderShort} 异常=${info.dirBad + info.borderBad}` : '未取到');
+      };
+      const trendExpr = `(() => {
+        const up = '#ff7b7b', down = '#4fc48a';
+        let checked = 0, bad = 0;
+        for (const card of document.querySelectorAll('.lead-card')) {
+          const path = card.querySelector('.lead-trend svg path[fill="none"]');
+          if (!path) continue;
+          const dt = [...card.querySelectorAll('dt')].find((d) => d.textContent.includes('天收益率'));
+          const t = (dt?.nextElementSibling?.textContent || '').trim();
+          if (!/^[+-]/.test(t)) continue;
+          checked++;
+          const stroke = path.getAttribute('stroke');
+          if (t.startsWith('+') ? stroke !== up : stroke !== down) bad++;
+        }
+        return JSON.stringify({ checked, bad });
+      })()`;
+      const checkTrends = async (label) => {
+        const raw = await evaluate(trendExpr);
+        const info = raw ? JSON.parse(raw) : null;
+        check(label, Boolean(info && info.checked >= 1 && info.bad === 0), info ? `曲线=${info.checked} 异常=${info.bad}` : '未取到');
+      };
+      const checkMainChart = async (label) => {
+        const raw = await evaluate(`(() => {
+          const path = document.querySelector('#main .chart-box svg path[fill="none"]');
+          const dt = [...document.querySelectorAll('#main .kpi dt')].find((d) => d.textContent.trim().startsWith('盈亏'));
+          const t = (dt?.nextElementSibling?.textContent || '').trim();
+          if (!path || !/^[+-]/.test(t)) return JSON.stringify({ checked: 0, bad: 0 });
+          const stroke = path.getAttribute('stroke');
+          const ok = t.startsWith('+') ? stroke === '#ff7b7b' : stroke === '#4fc48a';
+          return JSON.stringify({ checked: 1, bad: ok ? 0 : 1, stroke, value: t });
+        })()`);
+        const info = raw ? JSON.parse(raw) : null;
+        check(label, Boolean(info && info.checked >= 1 && info.bad === 0), info ? `盈亏=${info.value || '-'} 曲线=${info.stroke || '-'} 异常=${info.bad}` : '未取到');
+      };
+
+      // DC 频道数据源（默认）
+      await goto(`${BASE}/#/`);
+      await waitFor(`document.querySelector('#main .ledger-card') && document.querySelector('#main .gain, #main .loss') ? 'ok' : ''`);
+      checkValues('配色 · 首页 盈亏数值赚钱红/亏钱绿', await scan());
+
+      await goto(`${BASE}/#/overview`);
+      await waitFor(`document.querySelectorAll('#main .lead-card').length >= 1 && document.querySelector('#main .gain') && document.querySelector('#main .loss') ? 'ok' : ''`);
+      checkValues('配色 · 总览 盈亏数值赚钱红/亏钱绿', await scan(), { both: true });
+
+      await goto(`${BASE}/#/leaders`);
+      await waitFor(`document.querySelectorAll('#main .lead-card').length >= 1 && document.querySelector('#main .gain') && document.querySelector('#main .loss') ? 'ok' : ''`);
+      const leadersInfo = await scan();
+      checkValues('配色 · 带单员广场 盈亏数值赚钱红/亏钱绿', leadersInfo, { both: true });
+      checkDirs('配色 · 带单员广场 做多红/做空绿持仓标签', leadersInfo);
+      await checkTrends('配色 · 带单员广场 卡片收益率曲线红盈/绿亏');
+
+      await goto(`${BASE}/#/signals`);
+      await waitFor(`document.querySelectorAll('#main .signal-item').length >= 1 ? 'ok' : ''`);
+      const signalsInfo = await scan();
+      checkDirs('配色 · 即时信号 信号条与买卖标签红多/绿空', signalsInfo, { needSignal: true });
+
+      await goto(`${BASE}/#/analysis`);
+      await waitFor(`document.querySelectorAll('#main .kpi').length >= 4 && document.querySelector('#main .gain, #main .loss') ? 'ok' : ''`);
+      const analysisInfo = await scan();
+      checkValues('配色 · 带单员分析 盈亏数值赚钱红/亏钱绿', analysisInfo);
+      checkDirs('配色 · 带单员分析 方向与动作标签红多/绿空', analysisInfo, { needLong: true });
+      await checkMainChart('配色 · 带单员分析 权益曲线红盈/绿亏');
+
+      await goto(`${BASE}/#/records?lead=1397903375483539569`);
+      await waitFor(`document.querySelectorAll('#main table tbody td.sym').length >= 1 && document.querySelector('#main .mkt-up, #main .mkt-down') ? 'ok' : ''`);
+      checkValues('配色 · 频道开仓记录 盈亏红盈/绿亏', await scan());
+
+      // LTrade 公开数据源：重载后覆盖总览 / 带单员广场 / 带单员分析 / 即时信号
+      await goto(`${BASE}/#/leaders`);
+      await waitFor(`document.querySelectorAll('#main .lead-card').length >= 1 ? 'ok' : ''`);
+      await evaluate(`document.querySelector('[data-source="ltrade"]').click(), true`);
+      await waitFor(`document.querySelector('[data-source="ltrade"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('#main')?.textContent?.includes('位带单员') && document.querySelectorAll('#main .lead-card').length >= 1 ? 'ok' : ''`, 30000);
+      await evaluate(`location.reload(), true`);
+      await waitFor(`document.querySelector('[data-source="ltrade"]')?.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('#main .lead-card').length >= 1 ? 'ok' : ''`, 30000);
+      checkValues('配色 · LTrade 公开 带单员广场 盈亏数值赚钱红/亏钱绿', await scan(), { both: true });
+      await checkTrends('配色 · LTrade 公开 带单员广场 卡片收益率曲线红盈/绿亏');
+
+      await goto(`${BASE}/#/overview`);
+      await waitFor(`document.querySelectorAll('#main .lead-card').length >= 1 && document.querySelector('#main .gain') && document.querySelector('#main .loss') ? 'ok' : ''`, 30000);
+      checkValues('配色 · LTrade 公开 总览 盈亏数值赚钱红/亏钱绿', await scan(), { both: true });
+
+      await goto(`${BASE}/#/analysis`);
+      await waitFor(`document.querySelectorAll('#main .kpi').length >= 4 && document.querySelector('#main .gain, #main .loss') ? 'ok' : ''`, 30000);
+      const ltAnalysisInfo = await scan();
+      checkValues('配色 · LTrade 公开 带单员分析 盈亏数值赚钱红/亏钱绿', ltAnalysisInfo);
+      checkDirs('配色 · LTrade 公开 带单员分析 方向标签红多/绿空', ltAnalysisInfo, { needLong: true });
+      await checkMainChart('配色 · LTrade 公开 带单员分析 权益曲线红盈/绿亏');
+
+      await goto(`${BASE}/#/signals`);
+      await waitFor(`document.querySelectorAll('#main .signal-item').length >= 1 ? 'ok' : ''`, 30000);
+      checkDirs('配色 · LTrade 公开 即时信号 信号条与买卖标签红多/绿空', await scan(), { needSignal: true });
+
+      check('配色 · 全程无控制台错误', consoleErrors.length === 0, consoleErrors.slice(0, 2).join(' | ') || '0');
+    });
+  } catch (err) {
+    check('配色 · CDP 运行', false, String(err.message || err).slice(0, 160));
+  }
+}
+
 console.log(`自动化验证目标: ${BASE}`);
 await checkApis();
 for (const route of ROUTES) verifyRoute(route);
+await checkPnlColors();
 await checkInteractions();
 
 const failed = results.filter((r) => !r.ok);

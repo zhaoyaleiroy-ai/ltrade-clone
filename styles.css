@@ -15,7 +15,8 @@
   --bad-soft: #38292c;
   --good: #82d8b8;
   --warn: #f2cd87;
-  --chart-loss: #f17b83;
+  --chart-up: #ff7b7b;
+  --chart-down: #4fc48a;
   --mkt-up: #ff7b7b;
   --mkt-down: #4fc48a;
   font-family: system-ui, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
@@ -93,19 +94,20 @@ input::placeholder { color: var(--muted); }
 .chip.warn { color: var(--warn); }
 .chip.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .status-dot { inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: currentColor; flex: none; }
-.gain { color: var(--good); }
-.loss { color: var(--bad); }
-/* 频道开仓记录看板：国内习惯「盈利红 + / 亏损绿 -」 */
-.mkt-up { color: var(--mkt-up); }
-.mkt-down { color: var(--mkt-down); }
+/* 全站盈亏/涨跌配色：国内习惯「赚钱红 + / 亏钱绿 -」（用户明确要求覆盖目标站加密绿涨红跌） */
+.gain, .mkt-up { color: var(--mkt-up); }
+.loss, .mkt-down { color: var(--mkt-down); }
+/* 错误提示与状态语义色（非盈亏）：保持红色提示 */
+.error-text { color: var(--bad); }
 .accent { color: var(--accent); }
 .num { font-variant-numeric: tabular-nums; }
 .tag { display: inline-block; padding: .05rem .4rem; border-radius: .3rem; background: var(--subtle);
   border: 1px solid var(--line); font-size: .74rem; font-weight: 600; white-space: nowrap; }
-.tag.long { color: var(--good); border-color: transparent; background: color-mix(in srgb, var(--good) 14%, transparent); }
-.tag.short { color: var(--bad); border-color: transparent; background: var(--bad-soft); }
-.side.long { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
-.side.short { color: var(--bad); background: var(--bad-soft); }
+/* 方向/买卖标签同按国内习惯：做多/买入红，做空/卖出绿 */
+.tag.long { color: var(--mkt-up); border-color: transparent; background: color-mix(in srgb, var(--mkt-up) 14%, transparent); }
+.tag.short { color: var(--mkt-down); border-color: transparent; background: color-mix(in srgb, var(--mkt-down) 14%, transparent); }
+.side.long { color: var(--mkt-up); background: color-mix(in srgb, var(--mkt-up) 14%, transparent); }
+.side.short { color: var(--mkt-down); background: color-mix(in srgb, var(--mkt-down) 14%, transparent); }
 
 /* Landing */
 .landing-hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(1rem, 4vw, 3rem);
@@ -152,8 +154,8 @@ dd { margin: 0; font-size: .84rem; font-weight: 680; font-variant-numeric: tabul
 .lead-symbols { display: flex; flex-wrap: wrap; gap: .3rem; list-style: none; margin: .45rem 0 0; padding: 0; }
 .pos-tag { display: inline-flex; align-items: center; gap: .25rem; padding: .16rem .45rem; border-radius: .4rem;
   border: 1px solid var(--line); background: var(--subtle); font-size: .74rem; font-weight: 650; }
-.pos-tag.long { border-color: color-mix(in srgb, var(--good) 40%, transparent); color: var(--good); }
-.pos-tag.short { border-color: color-mix(in srgb, var(--bad) 40%, transparent); color: var(--bad); }
+.pos-tag.long { border-color: color-mix(in srgb, var(--mkt-up) 40%, transparent); color: var(--mkt-up); }
+.pos-tag.short { border-color: color-mix(in srgb, var(--mkt-down) 40%, transparent); color: var(--mkt-down); }
 .pos-side { font-size: .68rem; opacity: .85; }
 .lead-card-actions { padding-block-start: .55rem; border-block-start: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .4rem; }
 .lead-cta { display: inline-flex; align-items: center; gap: .3rem; min-block-size: 2.4rem; padding-inline: .65rem;
@@ -181,8 +183,8 @@ tbody tr:hover { background: var(--subtle); }
 /* Signal feed */
 .signal-list { display: grid; gap: .45rem; }
 .signal-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .5rem .85rem;
-  padding: .65rem .8rem; background: var(--bg); border: 1px solid var(--line); border-inline-start: 3px solid var(--good); border-radius: .55rem; }
-.signal-item.short { border-inline-start-color: var(--bad); }
+  padding: .65rem .8rem; background: var(--bg); border: 1px solid var(--line); border-inline-start: 3px solid var(--mkt-up); border-radius: .55rem; }
+.signal-item.short { border-inline-start-color: var(--mkt-down); }
 .signal-item .side { padding: .1rem .45rem; border-radius: .35rem; font-size: .75rem; font-weight: 750; }
 .signal-sym { font-size: .95rem; font-weight: 750; }
 .signal-meta { color: var(--muted); font-size: .78rem; }

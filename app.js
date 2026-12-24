@@ -88,9 +88,12 @@ const fmtTime = (ms) => {
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 const coinOf = (sym) => String(sym || '').replace(/USDT$|FDUSD$|USDC$/, '');
+// 全站盈亏配色（用户明确要求）：国内习惯「赚钱红 / 亏钱绿」
 const pnlClass = (v) => Number(v) > 0 ? 'gain' : Number(v) < 0 ? 'loss' : '';
-// 频道开仓记录看板专用：按国内习惯「盈利红 / 亏损绿」
 const mktPnlClass = (v) => Number(v) > 0 ? 'mkt-up' : Number(v) < 0 ? 'mkt-down' : '';
+const CHART_UP = '#ff7b7b'; // 盈利/上涨红
+const CHART_DOWN = '#4fc48a'; // 亏损/下跌绿
+const trendColor = (v) => (Number(v) >= 0 ? CHART_UP : CHART_DOWN);
 const fmtUsd = (v, d = 2) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
   ? '—' : `$${fmtNum(v, d)}`;
 // 平均平仓价：最多 3 位小数，至少 2 位（$1.571 / $7.50 / $2.09）
@@ -260,7 +263,7 @@ function leadCard(lead) {
       <span class="pos-side">${s === 'SHORT' ? '空' : '多'}</span></button></li>`;
   }).join('');
   const trend = perf?.points?.length
-    ? `<figure class="lead-trend">${svgLine(perf.points.map((p) => [p[0], p[1]]), { color: (perf.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83' })}
+    ? `<figure class="lead-trend">${svgLine(perf.points.map((p) => [p[0], p[1]]), { color: trendColor(perf.pnl ?? 0) })}
         <figcaption>近 ${state.snapshot?.windowDays || 30} 天收益率</figcaption></figure>`
     : '';
   const cur = dc ? 'USD' : 'USDT';
@@ -355,7 +358,7 @@ function realTradeItem(t) {
       </div>
       <div class="signal-meta">${t.account ? `${esc(t.account)} · ` : ''}${fmtTime(t.time)}
         ${Number.isFinite(Number(t.qty)) ? ` · 数量 ${fmtNum(t.qty, 2)}` : ''}
-        ${Number(t.realized) ? ` · 已实现 ${Number(t.realized) > 0 ? '+' : ''}${fmtNum(t.realized)}` : ''}</div>
+        ${Number(t.realized) ? ` · 已实现 <span class="${pnlClass(t.realized)}">${Number(t.realized) > 0 ? '+' : ''}${fmtNum(t.realized)}</span>` : ''}</div>
     </div>
     <div class="signal-price">${fmtNum(px, px < 10 ? 4 : 2)}<div class="signal-meta">USD</div></div>
   </div>`;
@@ -370,7 +373,7 @@ function demoLedger() {
     <dl class="ledger-metric"><dt>模拟权益</dt>
       <dd class="${pnlClass((paper.equity || 0) - (paper.capital || 0))}">${fmtNum(paper.equity)} <small>USDT</small></dd></dl>
     <dl class="ledger-metric"><dt>起始本金</dt><dd>${fmtNum(paper.capital)}</dd></dl>
-    <div>${svgLine(points.map((p) => [p[0], p[1]]), { color: '#d2f779' })}</div>
+    <div>${svgLine(points.map((p) => [p[0], p[1]]), { color: trendColor((paper.equity || 0) - (paper.capital || 0)) })}</div>
     <p class="hint">模拟权益走势示意 · 仅供查看</p>
   </section>`;
 }
@@ -507,7 +510,7 @@ function realLeadCard(lead) {
   }).join('');
   const pts = (lead.points || []).map((p) => [p[0], p[1] * 100]);
   const trend = pts.length >= 2
-    ? `<figure class="lead-trend">${svgLine(pts, { color: (roi ?? lead.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83' })}
+    ? `<figure class="lead-trend">${svgLine(pts, { color: trendColor(roi ?? lead.pnl ?? 0) })}
         <figcaption>近 ${historyDays} 天权益曲线 · 累计收益率</figcaption></figure>`
     : '';
   const hasData = Number(lead.trades) > 0 && Number(lead.invested) > 0;
@@ -598,7 +601,7 @@ function viewLeadersDc() {
     <div class="filter-chips">${chips}</div>
     ${!loading && !chips ? '<p class="hint">该账户当前无持仓，暂无可按持仓方向筛选的标签。</p>' : ''}
     <p class="hint">共 ${filtered.length} / ${all.length} 个频道${loading ? ' · 读取该账户真实订单绩效…' : ''}</p>
-    ${err ? `<section class="panel"><p class="hint loss">读取账户真实订单绩效失败：${esc(err)}</p></section>` : ''}
+    ${err ? `<section class="panel"><p class="hint error-text">读取账户真实订单绩效失败：${esc(err)}</p></section>` : ''}
     <div class="lead-grid">${sorted.map(realLeadCard).join('')
       || `<p class="hint">${loading ? '读取该账户真实订单绩效中…' : (all.length ? '没有符合条件的频道。' : '该账户暂无频道真实订单数据')}</p>`}</div>
   </div>`;
@@ -668,7 +671,7 @@ function viewSignals() {
         <span class="hint">共 ${rows.length} 笔${data?.generatedAt ? ` · 数据时间 ${fmtTime(data.generatedAt)}` : ''}</span>
         ${state.accountTradesLoading ? '<span class="chip warn">读取该账户真实成交…</span>' : ''}
       </div>
-      ${err ? `<section class="panel"><p class="hint loss">读取账户真实成交失败：${esc(err)}</p></section>` : ''}
+      ${err ? `<section class="panel"><p class="hint error-text">读取账户真实成交失败：${esc(err)}</p></section>` : ''}
       <section class="panel"><h2>最新真实成交 · 账户 ${esc(account || '—')}</h2>
         <div class="signal-list">${rows.slice(0, 120).map(realTradeItem).join('')
           || `<p class="hint">${state.accountTradesLoading || (!data && !err) ? '读取该账户真实成交中…' : '该账户暂无真实成交记录'}</p>`}</div>
@@ -732,7 +735,7 @@ function viewAnalysisDc(lead, options) {
       <span class="hint">${data ? `数据时间 ${fmtTime(data.generatedAt)}` : ''}</span>
       ${loading ? '<span class="chip warn">读取长桥真实订单分析…</span>' : ''}
     </div>
-    ${err ? `<section class="panel"><p class="hint loss">读取账户分析失败：${esc(err)}</p></section>` : ''}
+    ${err ? `<section class="panel"><p class="hint error-text">读取账户分析失败：${esc(err)}</p></section>` : ''}
     <section class="panel">
       <h2>核心绩效</h2>
       <p class="hint">账户 ${esc(account || '—')} × 频道 ${esc(lead.name)} · 长桥模拟盘真实订单（与开仓记录同源）· 近 ${days} 天 · 收益率 = 盈亏 ÷ 累计开仓成本 · 未扣手续费</p>
@@ -752,7 +755,7 @@ function viewAnalysisDc(lead, options) {
       </dl>` : ''}
       <h3>权益走势 · %</h3>
       <div class="chart-box" style="margin-block-start:.5rem">${points.length >= 2
-        ? svgLine(points, { color: (s.roi ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })
+        ? svgLine(points, { color: trendColor(s.roi ?? 0), height: 180 })
         : `<span class="hint">${loading ? '读取中…' : '暂无足够曲线数据'}</span>`}</div>
     </section>
     <section class="panel">
@@ -869,7 +872,7 @@ function viewAnalysis() {
         <div class="kpi"><dt>最大回撤</dt><dd class="loss">${fmtPct(perf?.drawdown, 1)}</dd></div>
       </dl>
       <h3>权益走势 · %</h3>
-      <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: (perf?.pnl ?? 0) >= 0 ? '#82d8b8' : '#f17b83', height: 180 })}</div>
+      <div class="chart-box" style="margin-block-start:.5rem">${svgLine(perfPoints, { color: trendColor(perf?.pnl ?? 0), height: 180 })}</div>
     </section>
     <section class="panel">
       <h2>依公开成交推算的持仓</h2>
@@ -985,7 +988,7 @@ function viewRecords() {
       ${notice}
       <span class="hint">${esc(meta)}</span>
     </div>
-    ${loadError ? `<section class="panel"><p class="hint loss">读取开仓记录失败：${esc(loadError)}</p></section>` : ''}
+    ${loadError ? `<section class="panel"><p class="hint error-text">读取开仓记录失败：${esc(loadError)}</p></section>` : ''}
     <section class="panel">
       <h2>开仓明细 · ${esc(data?.channel?.name || channelList.find((c) => String(c.id) === String(state.recordsLead))?.name || '')} · ${esc(account)}</h2>
       ${summaryLine ? `<p class="hint" style="margin-block:.35rem">${summaryLine}</p>` : ''}

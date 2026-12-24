@@ -76,6 +76,22 @@ test('静态资源正常返回且类型正确', async () => {
   assert.match(js.headers.get('content-type'), /text\/javascript/);
 });
 
+test('全站盈亏配色为国内习惯：赚钱红 / 亏钱绿', async () => {
+  const css = await (await fetch(`${base}/styles.css`)).text();
+  const js = await (await fetch(`${base}/app.js`)).text();
+  assert.match(css, /--mkt-up:\s*#ff7b7b/);
+  assert.match(css, /--mkt-down:\s*#4fc48a/);
+  assert.match(css, /\.gain,\s*\.mkt-up\s*\{\s*color:\s*var\(--mkt-up\)/);
+  assert.match(css, /\.loss,\s*\.mkt-down\s*\{\s*color:\s*var\(--mkt-down\)/);
+  assert.match(css, /\.error-text\s*\{\s*color:\s*var\(--bad\)/);
+  assert.doesNotMatch(js, /#82d8b8|#f17b83/);
+  assert.match(js, /const CHART_UP = '#ff7b7b'/);
+  assert.match(js, /const CHART_DOWN = '#4fc48a'/);
+  assert.match(js, /const trendColor = \(v\) => \(Number\(v\) >= 0 \? CHART_UP : CHART_DOWN\)/);
+  assert.match(js, /class="hint error-text"/);
+  assert.doesNotMatch(js, /class="hint loss"/);
+});
+
 test('未知路径回退首页（Hash 路由 SPA）', async () => {
   const res = await fetch(`${base}/leaders`);
   assert.equal(res.status, 200);
