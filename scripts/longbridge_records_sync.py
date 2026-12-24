@@ -169,6 +169,10 @@ def build_rows(orders, fills, channel_names, accounts=None):
             prefix = f"{cdt.strftime('%m-%d')} " if cdt.date() != dt.date() else ""
             detail.append(f"{prefix}{cdt.strftime('%H:%M:%S')} {cq:g}张@${cpx:.2f}")
         unit = "张" if is_opt else "股"
+        open_amount = round(qty * px * mult, 2)
+        # 盈亏率(%)：已实现盈亏 / 已平仓部分对应的开仓成本；未平仓为 None
+        closed_cost = open_amount * (closed_qty / qty) if qty > 0 else 0.0
+        pnl_pct = round(pnl / closed_cost * 100.0, 2) if cl and closed_cost > 0 else None
         rows.append({
             "channelId": cid,
             "channelName": channel_names.get(cid) or cid,
@@ -180,11 +184,12 @@ def build_rows(orders, fills, channel_names, accounts=None):
             "qty": qty,
             "openPx": round(px, 4),
             "qtyText": f"${px:.2f} × {qty:g}{unit}",
-            "openAmount": round(qty * px * mult, 2),
+            "openAmount": open_amount,
             "avgClosePx": round(avg_cl, 4) if avg_cl is not None else None,
             "closeDetail": " / ".join(detail),
             "closedQty": closed_qty,
             "pnl": round(pnl, 2) if cl else 0.0,
+            "pnlPct": pnl_pct,
             "status": "已平" if cl and closed_qty >= qty - 1e-9 else ("部分平仓" if cl else "未平仓"),
             "orderId": o["order_id"],
         })
@@ -444,6 +449,8 @@ def run_self_test():
                         ch)
     rz = by2["111"]["M14"][0]
     ck("未平仓状态与零盈亏", rz["status"] == "未平仓" and rz["pnl"] == 0.0 and rz["avgClosePx"] is None and rz["closeDetail"] == "")
+    ck("盈亏率=盈亏/已平仓成本", abs(r1["pnlPct"] - 32.04) < 0.005 and abs(r2["pnlPct"] - 2.18) < 0.005
+       and abs(r3["pnlPct"] - 25.0) < 0.005 and abs(r4["pnlPct"] - 25.0) < 0.005 and rz["pnlPct"] is None)
     passed = sum(1 for _, ok in checks if ok)
     print(f"[self-test] {passed}/{len(checks)} passed")
     return 0 if passed == len(checks) else 1

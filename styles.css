@@ -16,6 +16,8 @@
   --good: #82d8b8;
   --warn: #f2cd87;
   --chart-loss: #f17b83;
+  --mkt-up: #ff7b7b;
+  --mkt-down: #4fc48a;
   font-family: system-ui, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   color: var(--ink);
   background: var(--bg);
@@ -89,6 +91,9 @@ input::placeholder { color: var(--muted); }
 .status-dot { inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: currentColor; flex: none; }
 .gain { color: var(--good); }
 .loss { color: var(--bad); }
+/* 频道开仓记录看板：国内习惯「盈利红 + / 亏损绿 -」 */
+.mkt-up { color: var(--mkt-up); }
+.mkt-down { color: var(--mkt-down); }
 .accent { color: var(--accent); }
 .num { font-variant-numeric: tabular-nums; }
 .tag { display: inline-block; padding: .05rem .4rem; border-radius: .3rem; background: var(--subtle);
@@ -161,6 +166,8 @@ dd { margin: 0; font-size: .84rem; font-weight: 680; font-variant-numeric: tabul
 
 /* Tables */
 .table-wrap { max-inline-size: 100%; max-block-size: 28rem; overflow: auto; border-radius: .4rem; }
+/* 频道开仓记录：允许「平仓时间 · 张数 @ 成交价」列换行，使右侧盈亏金额/盈亏率无需横向滚动即可看到 */
+.records-table th.wrap, .records-table td.wrap { white-space: normal; min-inline-size: 15rem; max-inline-size: 27rem; overflow-wrap: anywhere; }
 table { border-collapse: collapse; inline-size: 100%; white-space: nowrap; font-size: .81rem; font-variant-numeric: tabular-nums; }
 th, td { padding: .55rem .6rem; border-block-end: 1px solid var(--line); text-align: start; }
 th { color: var(--muted); font-size: .75rem; font-weight: 650; position: sticky; inset-block-start: 0; background: var(--panel); z-index: 1; }

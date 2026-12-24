@@ -287,6 +287,17 @@ async function handleDc(reqUrl, res, method) {
       const kb = `${b.date || ''} ${b.openTime || ''}`;
       return ka < kb ? 1 : ka > kb ? -1 : 0;
     });
+    // 盈亏率(%)：优先用数据文件里已算好的 pnlPct；旧数据文件缺失时按 盈亏/已平仓部分开仓成本 现场补齐
+    const withPnlPct = (r) => {
+      if (r.pnlPct !== undefined) return r;
+      const amt = Number(r.openAmount) || 0;
+      if (r.status === '未平仓' || amt <= 0) return { ...r, pnlPct: null };
+      const qty = Number(r.qty) || 0;
+      const cq = Number(r.closedQty) || 0;
+      const cost = (qty > 0 && cq > 0) ? amt * (cq / qty) : amt;
+      return { ...r, pnlPct: Math.round(((Number(r.pnl) || 0) / cost) * 10000) / 100 };
+    };
+    const outRows = rows.map(withPnlPct);
     const closed = rows.filter((r) => r.status !== '未平仓');
     const summary = {
       count: rows.length,
@@ -301,7 +312,7 @@ async function handleDc(reqUrl, res, method) {
       account,
       accounts,
       channels: rdata.channels || [],
-      rows,
+      rows: outRows,
       summary,
       stats: rdata.stats || {},
       errors: rdata.errors || [],

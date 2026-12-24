@@ -53,7 +53,7 @@ test('长桥订单同步脚本离线自检（FIFO / 金额 / 状态 / 格式）�
     encoding: 'utf8', timeout: 20000,
   });
   assert.equal(r.status, 0, r.stderr || r.stdout);
-  assert.match(r.stdout, /\[self-test\] 14\/14 passed/);
+  assert.match(r.stdout, /\[self-test\] 15\/15 passed/);
 });
 
 test('按频道 + 账户查询开仓记录（样本源）', async () => {
@@ -71,7 +71,7 @@ test('按频道 + 账户查询开仓记录（样本源）', async () => {
   const sortedDesc = [...keys].sort().reverse();
   assert.deepEqual(keys, sortedDesc, '应按交易日(ET)倒序返回');
   const first = body.rows[0];
-  for (const k of ['date', 'contract', 'openTime', 'qtyText', 'openAmount', 'avgClosePx', 'closeDetail', 'pnl', 'status']) {
+  for (const k of ['date', 'contract', 'openTime', 'qtyText', 'openAmount', 'avgClosePx', 'closeDetail', 'pnl', 'pnlPct', 'status']) {
     assert.ok(k in first, `行缺少字段 ${k}`);
   }
   assert.equal(first.date, '2026-12-23');
@@ -79,6 +79,7 @@ test('按频道 + 账户查询开仓记录（样本源）', async () => {
   assert.equal(first.openTime, '15:58:34');
   assert.equal(first.status, '未平仓');
   assert.equal(first.pnl, 0);
+  assert.equal(first.pnlPct, null, '未平仓无盈亏率');
   // 最早一笔（2026-11-17 MSFT）排在最后
   const last = body.rows[body.rows.length - 1];
   assert.equal(last.date, '2026-11-17');
@@ -87,6 +88,16 @@ test('按频道 + 账户查询开仓记录（样本源）', async () => {
   assert.equal(last.qtyText, '$7.34 × 2张');
   assert.equal(last.openAmount, 1468);
   assert.equal(last.pnl, 32);
+  assert.equal(last.pnlPct, 2.18, '盈亏率 = 32 / 1468 × 100');
+  // 盈利单盈亏率：305 / 952 = +32.04%
+  const win = body.rows.find((r) => r.contract === 'SPY 12/4 741C');
+  assert.ok(win, '缺少 SPY 12/4 741C');
+  assert.equal(win.pnl, 305);
+  assert.equal(win.pnlPct, 32.04);
+  // 亏损单盈亏率：-48 / 884 = -5.43%
+  const lose = body.rows.find((r) => r.contract === 'SPY 12/28 731C');
+  assert.equal(lose.pnl, -48);
+  assert.equal(lose.pnlPct, -5.43);
   assert.equal(body.summary.count, 9);
   assert.equal(body.summary.pnl, 713);
 });
@@ -152,6 +163,7 @@ test('主动刷新：调用同步脚本并重读数据；冷却期内不重复�
     const g = await (await fetch(`${srv.url}/api/dc/channel-records?lead=${SAMPLE_LEAD}&account=M2`)).json();
     assert.equal(g.rows.length, 1);
     assert.equal(g.rows[0].contract, 'SPY 12/24 700C');
+    assert.equal(g.rows[0].pnlPct, 50, '旧数据无 pnlPct 时服务端按 盈亏/开仓成本 补齐');
     assert.equal(g.summary.pnl, 50);
     // 冷却期内再次刷新：不再执行脚本
     const r2 = await fetch(`${srv.url}/api/dc/records-refresh`, { method: 'POST' });

@@ -29,7 +29,7 @@
 
 - `server.mjs`：Node.js 原生 HTTP 服务，提供静态文件 + 同源公开只读接口代理（白名单、20s 缓存、请求合并、上游失败回退 `data/sample/` 样本数据、不转发任何鉴权头）；并新增 DC 频道数据源接口（读取服务器 `shared/dc-leads.json`，本地回退 `data/dc/leads.json` 样本）。
 - `index.html` / `styles.css` / `app.js`：Hash 路由 SPA，独立的深色绿黑主题与页面实现。
-- 已实现页面：`#/` 首页（落地页 + 模拟账本 + 最新公开信号）、`#/overview` 总览、`#/leaders` 带单员广场（搜索 / 持仓方向筛选 / 近 30 天收益率降序 / 卡片）、`#/signals` 即时信号（带单员筛选 / 30s 自动刷新）、`#/analysis` 带单员分析（核心绩效 / 权益曲线 / 持仓 / 已实现损益 / 成交明细 / 开加减平统计）、`#/records` 频道开仓记录（长桥模拟盘真实订单，频道 × 账户筛选 / 主动刷新 / Excel 8 列表格）、`#/plans` 方案、`#/faq` 常见问题。
+- 已实现页面：`#/` 首页（落地页 + 模拟账本 + 最新公开信号）、`#/overview` 总览、`#/leaders` 带单员广场（搜索 / 持仓方向筛选 / 近 30 天收益率降序 / 卡片）、`#/signals` 即时信号（带单员筛选 / 30s 自动刷新）、`#/analysis` 带单员分析（核心绩效 / 权益曲线 / 持仓 / 已实现损益 / 成交明细 / 开加减平统计）、`#/records` 频道开仓记录（长桥模拟盘真实订单，频道 × 账户筛选 / 主动刷新 / Excel 8 列表格 + 盈亏率，盈利红 / 亏损绿）、`#/plans` 方案、`#/faq` 常见问题。
 - 未实现页面（目标站需登录，不在公开只读参照范围）：我的跟单、我的带单员、管理总览、会员管理、跟单监控。若要实现先问用户。
 
 ### DC 频道数据源（每频道 = 一位带单员）
@@ -56,17 +56,17 @@
 
 ### 频道开仓记录看板（长桥模拟盘真实订单）
 
-- **页面**：`#/records`（导航「开仓记录」），按频道 × 账户（M2 / M14 / M21）展示真实开仓明细；表头与「期权跟单频道开仓明细」Excel 完全一致（行按 `交易日(ET)` 倒序、同日内按开仓时间倒序，最新在最上）：`交易日(ET)`、`开了哪些仓`、`开仓时间(ET)`、`开仓张数（单张价 × 张数）`、`开仓金额`、`平均平仓价`、`平仓时间(ET) · 张数 @ 成交价`、`盈亏金额`；支持频道下拉、账户下拉与「主动刷新」按钮，深链支持 `#/records?lead=<频道id>&account=M14`。
+- **页面**：`#/records`（导航「开仓记录」），按频道 × 账户（M2 / M14 / M21）展示真实开仓明细；表头与「期权跟单频道开仓明细」Excel 完全一致（行按 `交易日(ET)` 倒序、同日内按开仓时间倒序，最新在最上）：`交易日(ET)`、`开了哪些仓`、`开仓时间(ET)`、`开仓张数（单张价 × 张数）`、`开仓金额`、`平均平仓价`、`平仓时间(ET) · 张数 @ 成交价`、`盈亏金额`，并额外展示计算列 `盈亏率`（`pnlPct` = 已实现盈亏 ÷ 已平仓部分对应的开仓成本 × 100，未平仓显示 `—`）；盈亏配色按国内习惯「盈利红 `+$` / 亏损绿 `-$`」（`.mkt-up` / `.mkt-down`，不影响站内其他页面原有的 `.gain` / `.loss` 配色）；支持频道下拉、账户下拉与「主动刷新」按钮，深链支持 `#/records?lead=<频道id>&account=M14`。
 - **同步脚本**：`scripts/longbridge_records_sync.py`（只读）：用 dc-forwarder 的模拟盘凭据调长桥「查询订单」接口（`today_orders` + `history_orders`，默认近 90 天），与 PG `member_fills.order_id` 精确对齐归属频道，按「同账户 + 同合约」真实成交价 FIFO 配对计算平仓均价、平仓明细与盈亏（期权 ×100，正股 ×1，未扣手续费）；跳过实盘凭据与非 active 会员，单账户失败不影响其他账户（错误写入 `errors`）。输出原子替换到 `/opt/ltrade-clone/shared/lb-records.json`。
   ```bash
   DCF_DB_BACKEND=pg /opt/dc-forwarder/.venv/bin/python /opt/ltrade-clone/current/scripts/longbridge_records_sync.py \
     --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/lb-records.json --days 90
   ```
-  离线自检（不联网不连库）：`python3 scripts/longbridge_records_sync.py --self-test`（FIFO / 跨日前缀 / 部分平仓 / 正股乘数 / 未平仓 / 未归属排除，13 项）。
+  离线自检（不联网不连库）：`python3 scripts/longbridge_records_sync.py --self-test`（FIFO / 跨日前缀 / 部分平仓 / 正股乘数 / 未平仓 / 未归属排除 / 交易日倒序 / 盈亏率，15 项）。
 - **接口**：
   | 接口 | 内容 |
   | --- | --- |
-  | `GET /api/dc/channel-records?lead=<频道id>&account=<M2\|M14\|M21>` | 该频道 × 账户的开仓明细 `rows`、`summary`（笔数 / 已平 / 已实现盈亏）、可选账户 `accounts`、`generatedAt`；`lead` 非数字或账户不在列表 400，未知频道 404 |
+  | `GET /api/dc/channel-records?lead=<频道id>&account=<M2\|M14\|M21>` | 该频道 × 账户的开仓明细 `rows`（按 `交易日(ET)` 倒序；每行含 `pnlPct` 盈亏率，旧数据文件缺该字段时服务端按 盈亏 ÷ 已平仓部分开仓成本 补齐）、`summary`（笔数 / 已平 / 已实现盈亏）、可选账户 `accounts`、`generatedAt`；`lead` 非数字或账户不在列表 400，未知频道 404 |
   | `POST /api/dc/records-refresh` | 主动刷新：同步执行 `longbridge_records_sync.py` 后重读数据文件；单飞防并发（进行中 409）、成功后 10s 冷却（`throttled:true`）、脚本失败 502；仅允许 POST（GET 405） |
 - **降级**：`lb-records.json` 不存在/损坏时回退随仓库样本 `data/dc/records-sample.json`；响应头 `X-Data-Source: longbridge-live | dc-sample`；离线模式（`LTRADE_OFFLINE=1`）下刷新接口返回 502 说明，不拉起长桥脚本。
 - **定时刷新（可选）**：服务器 crontab 可加 `*/15 * * * * flock -n /tmp/ltrade-lb-records.lock env DCF_DB_BACKEND=pg /opt/dc-forwarder/.venv/bin/python /opt/ltrade-clone/current/scripts/longbridge_records_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/lb-records.json --days 90 >> /opt/ltrade-clone/shared/lb-records-sync.log 2>&1`；不配置时由页面「主动刷新」按需更新。

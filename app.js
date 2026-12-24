@@ -82,6 +82,8 @@ const fmtTime = (ms) => {
 };
 const coinOf = (sym) => String(sym || '').replace(/USDT$|FDUSD$|USDC$/, '');
 const pnlClass = (v) => Number(v) > 0 ? 'gain' : Number(v) < 0 ? 'loss' : '';
+// 频道开仓记录看板专用：按国内习惯「盈利红 / 亏损绿」
+const mktPnlClass = (v) => Number(v) > 0 ? 'mkt-up' : Number(v) < 0 ? 'mkt-down' : '';
 const fmtUsd = (v, d = 2) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
   ? '—' : `$${fmtNum(v, d)}`;
 // 平均平仓价：最多 3 位小数，至少 2 位（$1.571 / $7.50 / $2.09）
@@ -95,6 +97,14 @@ const fmtSignedUsd = (v) => {
   if (n > 0) return `+$${fmtNum(n)}`;
   if (n < 0) return `-$${fmtNum(Math.abs(n))}`;
   return '$0.00';
+};
+// 百分比（已是百分数，如 32.04 -> +32.04%）；未平仓无值显示 —
+const fmtSignedPct = (v) => {
+  if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
+  const n = Number(v);
+  if (n > 0) return `+${fmtNum(n)}%`;
+  if (n < 0) return `-${fmtNum(Math.abs(n))}%`;
+  return '0.00%';
 };
 const sideClass = (s) => String(s).toLowerCase() === 'short' ? 'short' : 'long';
 const actionLabel = (a) => ({ BUY: 'Buy', SELL: 'Sell' }[a] || a || '—');
@@ -659,18 +669,19 @@ function viewRecords() {
       <td>${esc(r.qtyText)}</td>
       <td>${fmtUsd(r.openAmount)}</td>
       <td>${fmtAvgPx(r.avgClosePx)}</td>
-      <td>${r.closeDetail ? esc(r.closeDetail) : `<span class="hint">${esc(r.status || '未平仓')}</span>`}</td>
-      <td class="${pnlClass(r.pnl)}">${fmtSignedUsd(r.pnl)}</td>
+      <td class="${r.closeDetail ? 'wrap' : 'wrap hint'}">${r.closeDetail ? esc(r.closeDetail) : esc(r.status || '未平仓')}</td>
+      <td class="${mktPnlClass(r.pnl)}">${fmtSignedUsd(r.pnl)}</td>
+      <td class="${mktPnlClass(r.pnlPct)}">${fmtSignedPct(r.pnlPct)}</td>
     </tr>`).join('')
-    : `<tr><td colspan="8" class="hint">${state.recordsLoading || !data ? '读取长桥模拟盘订单中…' : '该账户在该频道暂无开仓记录'}</td></tr>`;
+    : `<tr><td colspan="9" class="hint">${state.recordsLoading || !data ? '读取长桥模拟盘订单中…' : '该账户在该频道暂无开仓记录'}</td></tr>`;
   const summaryLine = summary
-    ? `共 <strong>${fmtInt(summary.count)}</strong> 笔开仓 · 已平 <strong>${fmtInt(summary.closed)}</strong> 笔 · 已实现盈亏 <strong class="${pnlClass(summary.pnl)}">${fmtSignedUsd(summary.pnl)}</strong>`
+    ? `共 <strong>${fmtInt(summary.count)}</strong> 笔开仓 · 已平 <strong>${fmtInt(summary.closed)}</strong> 笔 · 已实现盈亏 <strong class="${mktPnlClass(summary.pnl)}">${fmtSignedUsd(summary.pnl)}</strong>`
     : '';
   const meta = data?.generatedAt ? `数据时间 ${fmtTime(data.generatedAt)}` : '';
   return `<div class="stack">
     <header class="page-head"><h1>频道开仓记录</h1>
-      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径
-      （长桥订单与账本 order_id 对齐归属频道；盈亏按同账户同合约真实成交价 FIFO 配对，未扣手续费；时间均为美东 ET，按美股交易日分天）。</p></header>
+      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径，并额外计算一列「盈亏率」（已实现盈亏 ÷ 已平仓部分对应的开仓成本，未平仓显示 —）；盈亏按国内习惯展示（盈利红 +、亏损绿 -）。
+      长桥订单与账本 order_id 对齐归属频道；盈亏按同账户同合约真实成交价 FIFO 配对，未扣手续费；时间均为美东 ET，按美股交易日分天。</p></header>
     <div class="filter-bar">
       <label class="hint" for="records-lead">频道</label>
       <select id="records-lead">${channelOptions}</select>
@@ -686,7 +697,7 @@ function viewRecords() {
       <h2>开仓明细 · ${esc(data?.channel?.name || channelList.find((c) => String(c.id) === String(state.recordsLead))?.name || '')} · ${esc(account)}</h2>
       ${summaryLine ? `<p class="hint" style="margin-block:.35rem">${summaryLine}</p>` : ''}
       ${errors.length ? `<p class="hint warn">部分账户拉取异常：${esc(errors.map((e) => `${e.account || ''} ${e.error || ''}`.trim()).join('；'))}</p>` : ''}
-      <div class="table-wrap" style="margin-block-start:.6rem"><table>
+      <div class="table-wrap" style="margin-block-start:.6rem"><table class="records-table">
         <thead><tr>
           <th>交易日(ET)</th>
           <th>开了哪些仓</th>
@@ -694,8 +705,9 @@ function viewRecords() {
           <th>开仓张数（单张价 × 张数）</th>
           <th>开仓金额</th>
           <th>平均平仓价</th>
-          <th>平仓时间(ET) · 张数 @ 成交价</th>
+          <th class="wrap">平仓时间(ET) · 张数 @ 成交价</th>
           <th>盈亏金额</th>
+          <th>盈亏率</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table></div>
