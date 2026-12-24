@@ -53,7 +53,7 @@ test('长桥订单同步脚本离线自检（FIFO / 金额 / 状态 / 格式）�
     encoding: 'utf8', timeout: 20000,
   });
   assert.equal(r.status, 0, r.stderr || r.stdout);
-  assert.match(r.stdout, /\[self-test\] 13\/13 passed/);
+  assert.match(r.stdout, /\[self-test\] 14\/14 passed/);
 });
 
 test('按频道 + 账户查询开仓记录（样本源）', async () => {
@@ -66,16 +66,27 @@ test('按频道 + 账户查询开仓记录（样本源）', async () => {
   assert.equal(body.account, 'M14');
   assert.deepEqual(body.accounts.map((a) => a.id), ['M2', 'M14', 'M21']);
   assert.equal(body.rows.length, 9);
+  // 交易日(ET)倒序：最新交易日在前，同日内开仓时间倒序
+  const keys = body.rows.map((r) => `${r.date} ${r.openTime}`);
+  const sortedDesc = [...keys].sort().reverse();
+  assert.deepEqual(keys, sortedDesc, '应按交易日(ET)倒序返回');
   const first = body.rows[0];
   for (const k of ['date', 'contract', 'openTime', 'qtyText', 'openAmount', 'avgClosePx', 'closeDetail', 'pnl', 'status']) {
     assert.ok(k in first, `行缺少字段 ${k}`);
   }
-  assert.equal(first.date, '2026-11-17');
-  assert.equal(first.contract, 'MSFT NA 505P');
-  assert.equal(first.openTime, '10:22:29');
-  assert.equal(first.qtyText, '$7.34 × 2张');
-  assert.equal(first.openAmount, 1468);
-  assert.equal(first.pnl, 32);
+  assert.equal(first.date, '2026-12-23');
+  assert.equal(first.contract, 'AMD 12/28 502.5C');
+  assert.equal(first.openTime, '15:58:34');
+  assert.equal(first.status, '未平仓');
+  assert.equal(first.pnl, 0);
+  // 最早一笔（2026-11-17 MSFT）排在最后
+  const last = body.rows[body.rows.length - 1];
+  assert.equal(last.date, '2026-11-17');
+  assert.equal(last.contract, 'MSFT NA 505P');
+  assert.equal(last.openTime, '10:22:29');
+  assert.equal(last.qtyText, '$7.34 × 2张');
+  assert.equal(last.openAmount, 1468);
+  assert.equal(last.pnl, 32);
   assert.equal(body.summary.count, 9);
   assert.equal(body.summary.pnl, 713);
 });

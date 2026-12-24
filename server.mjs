@@ -281,7 +281,12 @@ async function handleDc(reqUrl, res, method) {
       sendJson(404, { error: 'channel not found' });
       return;
     }
-    const rows = rdata.rows?.[leadId]?.[account] || [];
+    // 交易日(ET)倒序：最新交易日在前，同日内按开仓时间倒序（与 Excel 导出脚本保持同一口径，兼容旧数据文件）
+    const rows = [...(rdata.rows?.[leadId]?.[account] || [])].sort((a, b) => {
+      const ka = `${a.date || ''} ${a.openTime || ''}`;
+      const kb = `${b.date || ''} ${b.openTime || ''}`;
+      return ka < kb ? 1 : ka > kb ? -1 : 0;
+    });
     const closed = rows.filter((r) => r.status !== '未平仓');
     const summary = {
       count: rows.length,

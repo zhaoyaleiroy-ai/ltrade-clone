@@ -190,6 +190,8 @@ def build_rows(orders, fills, channel_names, accounts=None):
         })
 
     rows.sort(key=lambda r: (r["date"], r["openTime"], r["contract"], r["account"]))
+    # 看板按交易日(ET)倒序展示：最新交易日在前，同一交易日内按开仓时间倒序（稳定排序保留同时间的 contract/account 升序）
+    rows.sort(key=lambda r: (r["date"], r["openTime"]), reverse=True)
     by_channel = {}
     for r in rows:
         by_channel.setdefault(r["channelId"], {}).setdefault(r["account"], []).append(r)
@@ -433,6 +435,9 @@ def run_self_test():
        and abs(r4["pnl"] - 50.0) < 0.01)
     ck("未归属买单被排除", len([o for o in orders if o["order_id"] == "o99"]) == 1 and "o99" not in {r["orderId"] for r in rows})
     ck("统计 matchedOpen", stats["matchedOpen"] == 4)
+    order = [(r["date"], r["openTime"]) for r in rows]
+    ck("按交易日(ET)倒序", order == sorted(order, reverse=True) and rows[0]["contract"] == "JUNS"
+       and rows[-1]["contract"] == "MSFT 11/20 505P")
     # 未平仓
     by2, _ = build_rows([od("o20", "SPY261204C741000.US", "Buy", 1, 0.5, "2026-12-04 22:00:00")],
                         {"o20": {"member_id": 14, "channel_id": "111", "action": "OPEN", "contract": "SPY 12/4 741C"}},

@@ -400,6 +400,21 @@ async function checkInteractions() {
       check('交互 · 切换账户查询开仓记录', Boolean(accInfo && accInfo.selected === accInfo.next && accInfo.rows >= 1
         && accInfo.title.includes(accInfo.next)), accInfo ? `${accInfo.first}→${accInfo.selected} 行数=${accInfo.rows}` : '失败');
 
+      const dateOrder = await evaluate(`(() => {
+        const ds = [...document.querySelectorAll('#main table tbody tr')]
+          .map((tr) => (tr.cells[0]?.textContent || '').trim())
+          .filter((x) => /^\\d{4}-\\d{2}-\\d{2}$/.test(x));
+        return JSON.stringify({
+          n: ds.length,
+          desc: ds.every((d, i) => i === 0 || ds[i - 1] >= d),
+          head: ds[0] || '',
+          tail: ds[ds.length - 1] || '',
+        });
+      })()`);
+      const dInfo = dateOrder ? JSON.parse(dateOrder) : null;
+      check('交互 · 开仓明细按交易日(ET)倒序', Boolean(dInfo && dInfo.n >= 1 && dInfo.desc),
+        dInfo ? `${dInfo.head} → ${dInfo.tail}（${dInfo.n} 行）` : '失败');
+
       await evaluate(`document.getElementById('records-refresh').click(), true`);
       const refreshed = await waitFor(`(() => {
         const b = document.getElementById('records-refresh');
