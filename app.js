@@ -596,6 +596,7 @@ function viewLeadersDc() {
       <span class="hint">${data ? `数据时间 ${fmtTime(data.generatedAt)}${historyDays ? ` · 历史窗口 ${historyDays} 天` : ''}` : ''}</span>
     </div>
     <div class="filter-chips">${chips}</div>
+    ${!loading && !chips ? '<p class="hint">该账户当前无持仓，暂无可按持仓方向筛选的标签。</p>' : ''}
     <p class="hint">共 ${filtered.length} / ${all.length} 个频道${loading ? ' · 读取该账户真实订单绩效…' : ''}</p>
     ${err ? `<section class="panel"><p class="hint loss">读取账户真实订单绩效失败：${esc(err)}</p></section>` : ''}
     <div class="lead-grid">${sorted.map(realLeadCard).join('')

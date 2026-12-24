@@ -143,7 +143,8 @@ const ROUTES = [
       ['页面标题', /<h1[^>]*>带单员广场<\/h1>/.test(html)],
       [`${dcLeaderCount || dcLeadCount || 19} 个频道卡片`, countMatches(html, /class="lead-card"/) === (dcLeaderCount || dcLeadCount || 19)],
       ['搜索框', /id="lead-search"/.test(html)],
-      ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1],
+      ['持仓方向筛选可用', countMatches(html, /class="filter-chips"[\s\S]*?<button type="button"[\s\S]*?aria-pressed=/) >= 1
+        || html.includes('该账户当前无持仓，暂无可按持仓方向筛选的标签')],
       ['全局账户下拉', /id="global-account"/.test(html)],
       ['长桥真实订单口径说明', html.includes('长桥模拟盘真实订单') && html.includes('账户 ')],
       ['卡片为真实订单指标', html.includes('近 30 天开仓成本（USD）') && html.includes('近 30 天收益率')
@@ -346,15 +347,48 @@ async function checkInteractions() {
       const cleared = await evaluate(`document.querySelectorAll('.lead-card').length`);
       check(`交互 · 清除筛选恢复 ${expectedLeads} 张`, cleared === expectedLeads, `卡片数 ${cleared}`);
 
-      await evaluate(`document.querySelector('.filter-chips button')?.click(), true`);
-      const filtered = await evaluate(`(() => {
+      // 所选账户可能当前空仓（无持仓筛选标签）：此时切到下一个有持仓的账户验证筛选，再切回
+      const filteredRaw = await evaluate(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const read = () => {
+          const chip = document.querySelector('.filter-chips button');
+          const cards = document.querySelectorAll('.lead-card').length;
+          const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) (?:位带单员|个频道)/);
+          return { hasChip: Boolean(chip), cards, shown: m ? Number(m[1]) : -1 };
+        };
+        let state = read();
+        const sel = document.getElementById('global-account');
+        const first = sel?.value || '';
+        let switchedTo = '';
+        if (!state.hasChip && sel) {
+          for (const opt of [...sel.options].filter((o) => o.value !== first)) {
+            sel.value = opt.value;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            await wait(1800);
+            if (document.querySelector('.filter-chips button')) { switchedTo = opt.value; break; }
+          }
+        }
         const chip = document.querySelector('.filter-chips button');
-        const cards = document.querySelectorAll('.lead-card').length;
-        const m = document.querySelector('#main')?.textContent?.match(/共 (\\d+) \\/ (\\d+) (?:位带单员|个频道)/);
-        return { pressed: chip?.getAttribute('aria-pressed'), cards, shown: m ? Number(m[1]) : -1 };
+        if (!chip) return JSON.stringify({ ok: false, emptyHint: true, cards: document.querySelectorAll('.lead-card').length });
+        chip.click();
+        const after = read();
+        const pressed = document.querySelector('.filter-chips button')?.getAttribute('aria-pressed');
+        if (switchedTo) {
+          const back = document.getElementById('global-account');
+          back.value = first;
+          back.dispatchEvent(new Event('change', { bubbles: true }));
+          await wait(1800);
+        }
+        return JSON.stringify({ ok: true, pressed, cards: after.cards, shown: after.shown, switchedTo });
       })()`);
-      check('交互 · 点击持仓方向筛选生效', filtered.pressed === 'true' && filtered.shown === filtered.cards && filtered.cards <= expectedLeads,
-        `已选=${filtered.pressed}, 显示 ${filtered.cards}`);
+      const filtered = filteredRaw ? JSON.parse(filteredRaw) : null;
+      const emptyAccount = filtered && filtered.ok === false && filtered.emptyHint;
+      check('交互 · 点击持仓方向筛选生效',
+        Boolean(emptyAccount || (filtered && filtered.ok && filtered.pressed === 'true'
+          && filtered.shown === filtered.cards && filtered.cards <= expectedLeads
+          && filtered.cards >= 1)),
+        emptyAccount ? `所有账户均无当前持仓（无筛选标签），显示提示`
+          : (filtered ? `${filtered.switchedTo ? `账户 ${filtered.switchedTo} ` : ''}已选=${filtered.pressed}, 显示 ${filtered.cards}` : '失败'));
 
       // 1a) 带单员广场跟随全局账户：切换账户后卡片数字与账户标记随之变化
       await evaluate(`document.getElementById('clear-filters').click(), true`);
