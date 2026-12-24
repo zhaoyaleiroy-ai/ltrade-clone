@@ -31,6 +31,15 @@ test('同合约滚动多回合时按各自回合归属开仓时间，不同合�
   assert.deepEqual(out.map((r) => r.opened), [7000, 7000, 1000, 2000, 2000, 1000]);
 });
 
+test('兼容目标站公开数据的繁体动作名（開倉/平倉）', () => {
+  const rows = [
+    { time: 9000, symbol: 'ETHUSDT', action: '平倉' },
+    { time: 3000, symbol: 'ETHUSDT', action: '減倉' },
+    { time: 1000, symbol: 'ETHUSDT', action: '開倉' },
+  ];
+  assert.deepEqual(withOpenedTime(rows).map((r) => r.opened), [1000, 1000, 1000]);
+});
+
 test('同步脚本已产出 opened 时优先采用', () => {
   const rows = [
     { time: 9000, opened: 1111, contract: 'SPY', action: '平仓' },

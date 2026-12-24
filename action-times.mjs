@@ -3,8 +3,9 @@
 // DC 频道同步脚本在 rows 上直接产出 opened。这里统一在前端做兼容推导，
 // 使两种数据源都能展示：开仓时间（所属回合首次开仓）+ 操作时间（本条动作发生时间）。
 
-const OPEN_ACTIONS = new Set(['开仓']);
-const CLOSE_ACTIONS = new Set(['平仓']);
+// 目标站公开接口返回繁体动作名（開倉/平倉），DC 频道为简体（开仓/平仓），两者都兼容
+const OPEN_ACTIONS = new Set(['开仓', '開倉', 'OPEN', 'SHORT_OPEN']);
+const CLOSE_ACTIONS = new Set(['平仓', '平倉', 'CLOSE']);
 
 export function withOpenedTime(rows) {
   if (!Array.isArray(rows)) return [];
