@@ -144,8 +144,8 @@ const ROUTES = [
       ['频道下拉', /id="records-lead"/.test(html)],
       ['账户下拉', /id="records-account"/.test(html)],
       ['主动刷新按钮', /id="records-refresh"/.test(html)],
-      ['Excel 8 列表头 + 盈亏率齐全', ['交易日(ET)', '开了哪些仓', '开仓时间(ET)', '开仓张数（单张价 × 张数）',
-        '开仓金额', '平均平仓价', '平仓时间(ET) · 张数 @ 成交价', '盈亏金额', '盈亏率'].every((h) => html.includes(h))],
+      ['Excel 8 列表头 + 盈亏比例齐全', ['交易日(ET)', '开了哪些仓', '开仓时间(ET)', '开仓张数（单张价 × 张数）',
+        '开仓金额', '平均平仓价', '平仓时间(ET) · 张数 @ 成交价', '盈亏金额', '盈亏比例'].every((h) => html.includes(h))],
       ['盈亏红涨绿跌样式生效', /class="mkt-(up|down)"/.test(html)],
       ['开仓明细有数据', countMatches(html, /<td class="sym">/) >= 1],
     ],
@@ -419,7 +419,7 @@ async function checkInteractions() {
       const pnlCells = await evaluate(`(() => {
         const rows = [...document.querySelectorAll('#main table tbody tr')].map((tr) => [...tr.cells].map((td) => td));
         const head = [...document.querySelectorAll('#main table thead th')].map((th) => th.textContent.trim());
-        const pnlIdx = head.indexOf('盈亏金额'), pctIdx = head.indexOf('盈亏率');
+        const pnlIdx = head.indexOf('盈亏金额'), pctIdx = head.indexOf('盈亏比例');
         let up = 0, down = 0, bad = 0;
         for (const cells of rows) {
           if (pnlIdx < 0 || pctIdx < 0 || cells.length <= pctIdx) continue;
@@ -434,7 +434,7 @@ async function checkInteractions() {
         return JSON.stringify({ up, down, bad, hasPctCol: pctIdx >= 0 });
       })()`);
       const pInfo = pnlCells ? JSON.parse(pnlCells) : null;
-      check('交互 · 盈亏红涨绿跌（赚红+ / 亏绿-）且盈亏率列联动', Boolean(pInfo && pInfo.hasPctCol && (pInfo.up + pInfo.down) >= 1
+      check('交互 · 盈亏红涨绿跌（赚红+ / 亏绿-）且盈亏比例列联动', Boolean(pInfo && pInfo.hasPctCol && (pInfo.up + pInfo.down) >= 1
         && pInfo.bad === 0), pInfo ? `盈=${pInfo.up} 亏=${pInfo.down} 异常=${pInfo.bad}` : '失败');
 
       await evaluate(`document.getElementById('records-refresh').click(), true`);

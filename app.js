@@ -680,7 +680,7 @@ function viewRecords() {
   const meta = data?.generatedAt ? `数据时间 ${fmtTime(data.generatedAt)}` : '';
   return `<div class="stack">
     <header class="page-head"><h1>频道开仓记录</h1>
-      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径，并额外计算一列「盈亏率」（已实现盈亏 ÷ 已平仓部分对应的开仓成本，未平仓显示 —）；盈亏按国内习惯展示（盈利红 +、亏损绿 -）。
+      <p class="hint">按频道查看长桥模拟盘真实成交的开仓/平仓明细：与「期权跟单频道开仓明细」Excel 表格 8 列同口径，并额外计算一列「盈亏比例」（已实现盈亏 ÷ 已平仓部分对应的开仓成本，未平仓显示 —）；盈亏按国内习惯展示（盈利红 +、亏损绿 -）。
       长桥订单与账本 order_id 对齐归属频道；盈亏按同账户同合约真实成交价 FIFO 配对，未扣手续费；时间均为美东 ET，按美股交易日分天。</p></header>
     <div class="filter-bar">
       <label class="hint" for="records-lead">频道</label>
@@ -707,7 +707,7 @@ function viewRecords() {
           <th>平均平仓价</th>
           <th class="wrap">平仓时间(ET) · 张数 @ 成交价</th>
           <th>盈亏金额</th>
-          <th>盈亏率</th>
+          <th>盈亏比例</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table></div>
