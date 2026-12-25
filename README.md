@@ -141,8 +141,8 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 
 ## 线上部署
 
-- 访问地址：<https://ltrade-clone.43-128-156-201.sslip.io/>
-  （服务器 `43.128.156.201`；`*.43-128-156-201.sslip.io` 为免费通配域名，无需自建 DNS，HTTPS 证书由 acme.sh 自动续期）
+- 访问地址：<https://trade.wangkexin.me/>
+  （用户自有域名 `wangkexin.me` 的短子域名 `trade`，A 记录指向服务器 `43.128.156.201`；HTTPS 证书由 acme.sh 通过 webroot `/var/www/ltrade-acme` 签发并自动续期。旧免费通配域名 `https://ltrade-clone.43-128-156-201.sslip.io/` 已配置 301 跳转到新地址）
 - 架构：nginx（80 → 301 HTTPS；443 反代）→ Node 服务 `127.0.0.1:4190`，systemd 单元 `ltrade-clone`
 - 代码目录：`/opt/ltrade-clone/releases/<commit-sha>`，`current` 软链指向当前版本；**禁止在服务器上直接改代码**
 - 发版（只部署已推送的提交，见铁律 6 第 5 步）：
@@ -156,12 +156,12 @@ node server.mjs               # 默认 http://127.0.0.1:4173 ，PORT 可覆盖
 - DC 频道数据刷新：`/opt/ltrade-clone/shared/dc-leads.json` 由服务器 crontab 每 10 分钟执行
   `python3 /opt/ltrade-clone/current/scripts/dc_forward_sync.py --dc-root /opt/dc-forwarder --out /opt/ltrade-clone/shared/dc-leads.json --days 30`
   生成（只读 `dc-forwarder` 归档，不写其任何文件）；Node 服务按 mtime 自动重载，无需重启。
-- nginx：`/etc/nginx/sites-available/ltrade-clone`；证书：`/etc/nginx/ssl/ltrade-clone/`（acme.sh，webroot `/var/www/ltrade-acme`）
+- nginx：`/etc/nginx/sites-available/trade-wangkexin`（主入口）；`/etc/nginx/sites-available/ltrade-clone`（旧域名 301 跳转）；证书：`/etc/nginx/ssl/wangkexin-trade/`（acme.sh，webroot `/var/www/ltrade-acme`）
 
 ## 状态
 
 公开页面与展示链路已实现，按目标站页面结构、术语、配色与公开字段口径完成验收，并已部署上线：
-<https://ltrade-clone.43-128-156-201.sslip.io/>
+<https://trade.wangkexin.me/>
 
 DC 频道（每频道一位带单员）数据源已接入：`/api/dc/*` 接口、前端数据源切换、19 个订阅频道（活跃频道 15 个）的 30 天归档信号与模拟绩效，线上由定时任务刷新 `shared/dc-leads.json`。
 
